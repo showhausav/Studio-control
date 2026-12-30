@@ -1,5 +1,5 @@
 name: "Show Haus AV Studio Control"
-version: "8.0.0"
+version: "8.1.0"
 slug: studio_control
 description: "Studio lighting, Alarmo, air conditioning, power and sensor health"
 arch: [amd64]

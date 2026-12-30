@@ -1,3 +1,11 @@
+# 8.1.0
+
+* Added the iPad wall overview, seven detail and control tabs, and touch controls for chart navigation.
+* Added operating costs, meter contributions, forecasts, budget, local history, peaks and low-load estimates.
+* Expanded UniFi, PC, Dell and security monitoring with optional PC actions and Tapo recovery checks.
+* Live power now shows apparent power (VA) and power factor (%) for each plug. A valid mapped factor takes priority. Otherwise V8.1 calculates it from active power, voltage and measured current.
+* Suppress invalid calculations when readings are missing, stale or inconsistent. No changes to cost calculations or saved mappings.
+
 # 8.0.0
 
 First repository release. Local V7 users should follow the migration guide before switching shortcuts.

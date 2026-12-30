@@ -1,0 +1,45 @@
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict')
+const nodes=new Map()
+function get(s){
+ if(!nodes.has(s))nodes.set(s,{style:{},setAttribute(){}})
+ return nodes.get(s)
+}
+const ctx=vm.createContext({document:{querySelector:get},setInterval(){},setTimeout(){},clearTimeout(){},localStorage:{getItem:()=>null},console,URL})
+const run=s=>vm.runInContext(s,ctx)
+run(fs.readFileSync('studio_control/app.js','utf8').replace('startIngress();',''))
+run(fs.readFileSync('tests/studio_fixture.js','utf8'))
+run(`bridgeVersion=8;meterRevision=6
+function put(slot,num,unit,device_class){
+ simulated(slot,'sensor',String(num),slot,{device_class,unit_of_measurement:unit})
+ entity(slot).last_reported=new Date().toISOString()
+}
+for(const f of feeds){
+ put(f.id+'Power',1148.5,'W','power')
+ put(f.id+'Voltage',240.4,'V','voltage')
+ put(f.id+'Current',4.89,'A','current')
+}
+render()`)
+const ac=()=>run('getFeed(feeds[0])')
+const html=get('#meterPanel').innerHTML
+for(const text of ['Apparent power','Power factor','97.7%','1,175.6'])assert.equal(html.split(text).length-1,4,text)
+assert.equal(run('meterData().power'),3445.5)
+assert.equal(ac().source,'Calculated')
+run("put('acCurrent',4890,'mA','current');put('acPower',1.1485,'kW','power');put('acVoltage',240400,'mV','voltage')")
+assert.ok(Math.abs(ac().va-1175.556)<1e-6)
+run("put('acFactor',95,'%','power_factor')")
+assert.ok(Math.abs(ac().factor-.95)<1e-10);assert.equal(ac().source,'Sensor')
+run("entity('acCurrent').state='unavailable'")
+assert.equal(ac().va,null);assert.equal(ac().quality,'Calculated')
+run("delete mapping.acFactor")
+assert.equal(ac().quality,'Estimate');assert.equal(ac().factor,null);assert.equal(ac().va,null)
+run("put('acCurrent',0,'A','current');put('acPower',0,'W','power')")
+assert.equal(ac().va,0);assert.equal(ac().factor,null)
+run("put('acCurrent',1,'A','current');put('acPower',270,'W','power')")
+assert.equal(ac().factor,null);assert.match(ac().note,/exceed/)
+run("entity('acPower').state='120';entity('acPower').last_reported='2000-01-01T00:00:00Z'")
+assert.equal(ac().factor,null);assert.equal(ac().va,240.4)
+run("entity('acVoltage').last_reported='2000-01-01T00:00:00Z'")
+assert.equal(ac().va,null)
+run("meterView='energy';render()")
+assert.doesNotMatch(get('#meterPanel').innerHTML,/Apparent power/)
+console.log('PASS: 4 live plug cards, PF/VA, totals, units, stale reports, impossible readings, zero load, no circular estimates')

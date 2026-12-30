@@ -72,7 +72,7 @@ function modal(title,body,large=false){pinAction=null;plugPrompt=null;dialog.cla
 function failPending(){for(const item of pending.values()){clearTimeout(item.timer);item.reject(Error('Connection lost. Check the device.'))}pending.clear()}
 function updateStatus(text){status=text;render()}
 function settings(){
-  modal('Sensor health','<small>Home Assistant on Dell · Studio Control 8.0.0</small><div id=reports></div><div class=panelActions><button onclick="dialog.close();connect()">Reconnect</button><button class=primary onclick="mapDialog()" '+(connected?'':'disabled')+'>Map devices</button></div>',true)
+  modal('Sensor health','<small>Home Assistant on Dell · Studio Control 8.1.0</small><div id=reports></div><div class=panelActions><button onclick="dialog.close();connect()">Reconnect</button><button class=primary onclick="mapDialog()" '+(connected?'':'disabled')+'>Map devices</button></div>',true)
   reports()
 }
 function age(t){
@@ -97,7 +97,7 @@ function reports(){
   const rows=ids.map(k=>{
     const e=entity(k),v=available(k),stamp=Date.parse(e?.last_reported||e?.last_updated)
     const f=feeds.find(x=>k.startsWith(x.id)&&k!==x.id)
-    const label=labels[k]||({'outside':'Outside air','lights':'Mood lights'})[k]||(f?f.label+' · '+k.slice(f.id.length):k)
+    const label=Object.values(studio?.groups||{}).find(g=>g[k])?.[k]||labels[k]||({'outside':'Outside air','lights':'Mood lights'})[k]||(f?f.label+' · '+k.slice(f.id.length):k)
     return '<div class=report><div><strong>'+esc(alias(k,label))+'</strong><small>'+esc(mapping[k])+'</small></div><div class="'+(v?'':'warn')+'">'+(v?value(k):'Unavailable')+'<small>'+esc(age(stamp))+'</small></div></div>'
   }).join('')
   setContent(root,connected?'<p>Core response · '+age(coreReply)+'<br>Last system event · '+age(eventAt)+'</p>'+
@@ -136,7 +136,7 @@ function connect(){
 function startIngress(){
   connect()
   document.addEventListener('visibilitychange',()=>{
-    if(document.hidden){if(pinAction||plugPrompt)dialog.close()}
+    if(document.hidden){if(pinAction||plugPrompt||pcStep)dialog.close()}
     else if(!ws||ws.readyState>1||Date.now()-last>12000)connect()
   })
   window.addEventListener('online',connect)
@@ -146,7 +146,7 @@ function request(type,data={}){return new Promise((resolve,reject)=>{if(!screenO
 function friendly(e){return String(e?.attributes?.friendly_name||e?.entity_id||'Unknown entity')}
 
 
-const meterFields=[['Power','Power','power'],['Voltage','Voltage','voltage'],['Daily','Daily consumption','energy'],['Weekly','Weekly consumption','energy'],['Monthly','Monthly consumption','energy'],['Yearly','Yearly consumption','energy'],['Current','Measured amps · optional','current'],['Factor','Power factor · optional','power_factor'],['Plug','Smart plug · optional',null]];
+const meterFields=[['Power','Power','power'],['Voltage','Voltage','voltage'],['Daily','Daily consumption','energy'],['Weekly','Weekly consumption','energy'],['Monthly','Monthly consumption','energy'],['Yearly','Yearly consumption','energy'],['Current','Measured amps · optional','current'],['Factor','Power factor sensor · optional','power_factor'],['Plug','Smart plug · optional',null]];
 const advancedSlots=feeds.flatMap(f=>meterFields.map(([key,title,cls])=>[f.id+key,title,cls?'sensor':'switch',cls]));
 const meterKinds=Object.fromEntries(meterFields.map(([key,,cls])=>[key,cls]));
 Object.assign(unitScale,{voltage:{V:1,mV:0.001,kV:1000},current:{A:1,mA:0.001},power_factor:{'%':0.01,'':1,'1':1}});
@@ -166,7 +166,7 @@ function priorEnergy(k){
   return f==='pc'?null:mapping[f+'Energy'];
 }
 function meterForm(){
-  return `<small>Map each meter once. Network + Desk includes the Production PC.</small>
+  return `<small>Map watts, voltage and measured amps from the same plug. Leave the power factor sensor blank to calculate it. Network + Desk includes the Production PC.</small>
   <div class="feedTabs tabs">${feeds.map(f=>`<button id="feed_${f.id}" onclick="selectFeed('${f.id}')" aria-pressed="${activeFeed===f.id}">${icon(f.icon)}${f.label}</button>`).join('')}</div>
   ${feeds.map((f,i)=>{
     const previous=mapping[f.id+'Energy'],first=priorEnergy(f.id+'Daily')||priorEnergy(f.id+'Monthly');
@@ -427,7 +427,7 @@ function keypad(action){
 }
 dialog.onclose=()=>{
   if(dialog.open)return;
-  pinAction=null;plugPrompt=null;mappingSession=null;
+  pinAction=null;plugPrompt=null;mappingSession=null;pcStep=null;
   const pin=$('#alarmPin');if(pin)pin.value='';
   dialog.innerHTML='';
 };
@@ -438,7 +438,7 @@ function lightState(){
 }
 async function toggleLight(){
   const state=lightState();
-  if(!screenOn()||!state||lightPending)return;
+  if(sceneBusy||!screenOn()||!state||lightPending)return;
   const job={expected:mapping.lights,state};
   lightPending=job;render();
   try{
@@ -518,7 +518,7 @@ function plugControl(f){
 }
 function promptPlug(id){
   const f=feeds.find(x=>x.id===id),state=plugState(id);
-  if(!screenOn()||!state||!f||plugPending.has(id))return;
+  if(sceneBusy||!screenOn()||!state||!f||plugPending.has(id))return;
   const off=state==='on',label=f.label+' plug',action=off?'off':'on',slot=id+'Plug';
   const job={id,slot,state,action,expected:mapping[slot],step:1};
   const message={
@@ -568,14 +568,42 @@ function reading(id,kind){
   const scaled=Number(e.state)*unitScale[type][e.attributes.unit_of_measurement??''];
   return Number.isFinite(scaled)&&scaled>=0?scaled:null;
 }
+// Only measured current can feed VA. Never feed derived amps back into PF.
+function electrical(id,w,v,current){
+  const measured=reading(id,'Factor')
+  const stale=kind=>{
+    const stamp=reportAt(id+kind)
+    return Number.isFinite(stamp)&&Date.now()-stamp>(studio?.prefs?.quiet||15)*60000
+  }
+  const mapped=measured!==null&&measured>=0&&measured<=1&&!stale('Factor')
+  const product=v>0&&current!==null?v*current:null
+  const va=Number.isFinite(product)&&!stale('Voltage')&&!stale('Current')?product:null
+  const ratio=va>0&&w!==null&&!stale('Power')?w/va:null
+  const inconsistent=va!==null&&w!==null&&!stale('Power')&&w>va
+  const factor=va===0?null:mapped?measured:ratio!==null&&ratio<=1?ratio:null
+  const source=factor===null?'':mapped?'Sensor':'Calculated'
+  let note=''
+  if(inconsistent)note='Watts exceed VA. Check the sensors and update times.'
+  else if(va===null)note=current===null||!v?'VA needs voltage and measured current.':'Check voltage and current report times.'
+  else if(va===0)note='No current. Power factor is undefined.'
+  else if(factor===null)note='Check the power reading and report time.'
+  return {va,factor,source,note}
+}
+function powerDetails(f){
+  const pct=f.factor===null?'—':(f.factor*100).toFixed(1)+'%'
+  return `<div class="apparent">
+    <div><small>Apparent power</small><b>${unit(f.va,'VA')}</b></div>
+    <div><small>Power factor</small><b>${pct}</b> ${f.source?'<span>'+f.source+'</span>':''}</div>
+  </div>${f.note?'<small class="meterHint">'+f.note+'</small>':''}`
+}
 function getFeed(f){
   const id=f.id,w=reading(id,'Power'),v=reading(id,'Voltage'),current=reading(id,'Current');
-  const pf=reading(id,'Factor'),validFactor=pf!==null&&pf>0&&pf<=1;
+  const detail=electrical(id,w,v,current),pf=detail.factor,validFactor=detail.source==='Sensor'&&pf>0;
   let amps=current,quality=current!==null?'Measured':'';
   if(current===null&&v>0&&w!==null&&(validFactor||!mapping[id+'Factor'])){
     amps=w/(v*(validFactor?pf:1));quality=validFactor?'Calculated':'Estimate';
   }
-  return {...f,w,v,amps,quality,kwh:reading(id,'Energy'),daily:reading(id,'Daily'),monthly:reading(id,'Monthly')};
+  return {...f,...detail,w,v,amps,quality,kwh:reading(id,'Energy'),daily:reading(id,'Daily'),monthly:reading(id,'Monthly')};
 }
 function meterData(){
   const rows=feeds.map(getFeed),main=rows.filter(r=>!r.parent);
@@ -617,6 +645,7 @@ function powerPanel(){
       `<div><small>Power</small>${watts(f.w)}</div><div><small>Voltage</small>${unit(f.v,'V')}</div><div><small>${f.quality||'Current'}</small>${f.quality==='Estimate'?'≈ ':''}${unit(f.amps,'A')}</div>`:
       `<div><small>Today</small>${unit(f.daily,'kWh')}</div><div><small>This month</small>${unit(f.monthly,'kWh')}</div>`}
       </div>
+      ${live?powerDetails(f):''}
       ${connected&&!live&&mapping[f.id+'Energy']&&!['Daily','Monthly'].some(t=>mapping[f.id+t]||priorEnergy(f.id+t))?`<small>Previous reading · ${unit(f.kwh,'kWh')}</small>`:''}
     </div>`).join('')}</div>
     <small class="meterNote ${d.inconsistent?'gold':''}">${d.inconsistent?'PC power exceeds its parent reading. Check update times.':d.remainder!==null&&live?'Network + Desk excluding PC · '+watts(d.remainder):'Production PC is included in Network + Desk and counted once.'}</small>
@@ -660,22 +689,25 @@ function render(){
   setContent($('#lightStrip'),lighting());
   const root=$('.grid');
   if(!root._ready){
-    root.innerHTML='<div id=securityPanel></div><div id=climatePanel></div><div id=meterPanel></div><div id=systemsPanel></div><div id=costPanel></div>';
+    root.innerHTML='<div id=securityPanel></div><div id=climatePanel></div><div id=meterPanel></div>';
     root._ready=true;
   }
   setContent($('#securityPanel'),security());
   setContent($('#climatePanel'),thermostat());
   setContent($('#meterPanel'),metering());draw8();
 }
-let studio=null,sceneBusy=false,layout=['security','climate','meter','systems','cost'],hiddenCards=[],theme='auto',wall=false,editor=null;
-const cards={security:'Security',climate:'Climate',meter:'Power',systems:'Systems',cost:'Energy & costs'};
+let studio=null,sceneBusy=false,layout=['climate','security','systems','meter','cost','network'],hiddenCards=[],theme='auto',wall=false,editor=null;
+const cards={security:'Security',climate:'Climate',systems:'Lights & audio',meter:'Power',cost:'Today',network:'Network'};
 function alias(k,fallback){
  const a=studio?.prefs.aliases[k];return a?((a[1]?a[1]+' ':'')+(a[0]||fallback)):fallback
 }
 function stored(){
  try{
  const x=JSON.parse(localStorage.getItem('studio8')||'{}')
- if(Array.isArray(x.layout)&&Object.keys(cards).every(k=>x.layout.includes(k))&&x.layout.length===5)layout=x.layout;
+ if(Array.isArray(x.layout)){
+ const valid=[...new Set(x.layout.filter(k=>Object.hasOwn(cards,k)))]
+ layout=valid.concat(Object.keys(cards).filter(k=>!valid.includes(k)))
+ }
  hiddenCards=layout.filter(k=>x.hidden?.includes(k));theme=['light','dark','auto'].includes(x.theme)?x.theme:'auto';wall=!!x.wall
  }catch{}
 }
@@ -683,7 +715,7 @@ function appearance(){
  document.body.classList.toggle('bright',theme==='light'||theme==='auto'&&matchMedia('(prefers-color-scheme: light)').matches);
  document.body.classList.toggle('wall',wall);
  try{localStorage.setItem('studio8',JSON.stringify({layout,hidden:hiddenCards,theme,wall}))}catch{}
- layout.forEach((k,i)=>{const n=$('#'+k+'Panel');n.style.order=i;n.hidden=hiddenCards.includes(k)})
+ draw81()
 }
 function moveCard(i,d){
  const j=i+d;if(j<0||j>=layout.length)return;
@@ -693,47 +725,25 @@ function toggleCard(k){
  hiddenCards=hiddenCards.includes(k)?hiddenCards.filter(x=>x!==k):hiddenCards.concat(k);appearance();customise()
 }
 async function tablet(){
- wall=!wall;appearance()
+ wall=!wall;dialog.close();go81('home');appearance()
  try{if(wall)await document.documentElement.requestFullscreen();else if(document.fullscreenElement)await document.exitFullscreen()}catch{if(wall)toast('Compact view active. Full screen requires browser permission.')}
- customise()
 }
 function customise(){
  modal('Display',`<div class="row">${['auto','light','dark'].map(t=>`<button class="${theme===t?'primary':''}" onclick="theme='${t}';appearance();customise()">${t}</button>`).join('')}</div>
- <button onclick="tablet()">${wall?'Exit':'Enter'} wall mode</button><small>Saved on this device · Full screen where supported</small>
+ <button onclick="tablet()">${wall?'Exit':'Enter'} wall mode</button><small>Overview tiles · saved on this device</small>
  ${layout.map((k,i)=>`<div class="row"><b>${cards[k]}</b><button class=push onclick="moveCard(${i},-1)">↑</button><button onclick="moveCard(${i},1)">↓</button><button onclick="toggleCard('${k}')">${hiddenCards.includes(k)?'Show':'Hide'}</button></div>`).join('')}`)
-}
-function systemPanel(){
- return `<section><h2>${icon('wifi')}Systems<button class="push textBtn" onclick="edit8('systems')">Map</button></h2>${Object.entries(studio.groups).map(([name,group])=>{
- const rows=Object.keys(group).filter(k=>mapping[k])
- return `<div><b class=gold>${esc(name)}</b>${rows.map(k=>`<div class=report><div>${esc(alias(k,group[k]))}<small>${esc(age(reportAt(k)))}</small></div><strong>${available(k)?value(k):'Unavailable'}</strong></div>`).join('')||'<small>Choose sensors in Map</small>'}</div>`
- }).join('')}<button onclick="wakePC()" ${!connected||!mapping.wake?'disabled':''}>Wake studio PC</button></section>`
 }
 async function wakePC(){
  const expected=mapping.wake
  if(sceneBusy||!expected||!confirm('Press Wake on LAN button '+expected+'?'))return;
- try{await request('wake',{expected,confirmed:true});toast('Wake requested · check PC status')}catch(e){toast(e.message)}
+ try{await request('wake',{expected,confirmed:true});wakingUntil=Date.now()+90000;draw81();toast('Wake requested · check PC status')}catch(e){toast(e.message)}
 }
 function reportAt(k){const e=entity(k);return Date.parse(e?.last_reported||e?.last_updated)}
 function warning8(){
- if(!screenOn()||!available('alarm'))return 'Alarm status unverified · check Home Assistant'
+ if(!studio||!screenOn()||!available('alarm'))return 'Alarm status unverified · check Home Assistant'
  if(['triggered','pending','arming'].includes(alarmState()))return 'Alarm · '+alarmState()+' · check Security'
  const quiet=Object.keys(mapping).filter(k=>['entry','door','motion','alarm','tapo'].includes(k)||k.endsWith('Power')).filter(k=>!available(k)||!reportAt(k)||Date.now()-reportAt(k)>studio.prefs.quiet*60000)
  return [studio.high?'High demand · last valid sample':'',quiet.length?'Check reports · '+quiet.join(', ')+' · quiet sensors can be normal':'',zoneWarning()&&alarmState()==='disarmed'?zoneWarning():'',entity('release')?.state==='on'?'Update available':''].filter(Boolean).join(' / ')
-}
-function costPanel(){
- const p=studio.prefs,m=meterData(),periods=['Daily','Weekly','Monthly','Yearly'],money=n=>p.rate&&n!==null?'$'+(n*p.rate).toFixed(2):'—';
- const row=(label,n)=>`<div class=report><div>${esc(label)}<small>${n===null?'Missing readings':n.toFixed(2)+' kWh'}</small></div><b>${money(n)}</b></div>`
- const ym=fmt({year:'numeric',month:'numeric',day:'numeric'}).split('/').map(Number)
- const [day,month,year]=ym,days=new Date(year,month,0).getDate()
- const estimate=p.rate&&m.monthly!==null&&day&&days?(m.monthly*p.rate/day+p.supply)*days:null
- const points=studio.trend||[],max=Math.max(1,...points.map(r=>r[1]||0))
- return `<section><h2>${icon('chart')}Usage<button class="push textBtn" onclick="edit8('alerts')">Tariff</button></h2>
- <div><small>Today's sampled peak · 15 s</small><h2>${studio.peak?studio.peak[0]+' W · '+localTime(studio.peak[1]*1000):'—'}</h2></div>
- <div class=spark>${points.map(([t,w])=>`<i title="${esc(localTime(t*1000))} · ${w??'gap'}" style="height:${w===null?0:Math.max(2,100*w/max)}%"></i>`).join('')}</div>
- <div>${periods.map((k,i)=>{const vals=mains.map(f=>reading(f.id,k));return row(['Today','This week','This month','This year'][i],vals.includes(null)?null:vals.reduce((a,b)=>a+b,0))}).join('')}</div>
- <div class=estimate><small>Projected monthly bill · AUD</small><h2>${estimate===null?'—':'$'+estimate.toFixed(2)}</h2><small>Average per calendar day so far × days in month, including fixed supply</small></div>
- <div><b>Month to date · usage only</b>${m.rows.map(r=>row(alias(r.id+'Power',r.label)+(r.parent?' · included in desk':''),r.monthly)).join('')}</div>
- <small>${p.rate?'AUD $'+p.rate+'/kWh':'Set a tariff to calculate costs'} · Map period meters in Power. Gaps indicate missing or quiet reports.</small></section>`
 }
 function count8(){
  const n=$('#count8');if(!n)return
@@ -743,11 +753,10 @@ function count8(){
 }
 function draw8(){
  if(document.body)document.body.classList.toggle('running8',sceneBusy)
- if(!studio||!$('#tools8'))return
+ if(!studio||!$('#tools8'))return draw81()
  setContent($('#scenes8'),studio.prefs.scenes.map((s,i)=>`<button onclick="runScene(${i})" ${connected&&!sceneBusy?'':'disabled'}>${esc(s.name)}</button>`).join(''))
- $('#warning8').textContent=warning8();count8()
- setContent($('#systemsPanel'),connected?systemPanel():'<section>Systems offline</section>')
- setContent($('#costPanel'),connected?costPanel():'<section>Usage offline</section>')
+ count8()
+ draw81()
 }
 function need(k){if(!screenOn()||!available(k))throw Error('Map or check '+k)}
 async function runScene(i){
@@ -782,27 +791,27 @@ async function runScene(i){
 }
 function menu8(){
  if(!studio||!connected)return settings()
- modal('Studio Control · 8.0.0',`<div class=choices>${Object.entries({systems:'System sensors',alerts:'Tariff & alerts',scenes:'Edit scenes',names:'Names & icons'}).map(([k,n])=>`<button onclick="edit8('${k}')">${n}</button>`).join('')}<button onclick="customise()">Display</button><button onclick="backups()">Backups</button><button onclick="journal()">Event log</button><button onclick="settings()">Sensor health</button></div>
+ modal('Studio Control · 8.1.0',`<input class=search81 placeholder="Find settings" aria-label="Find settings" oninput="filter81(this.value)"><div class=choices>${Object.entries({systems:'System sensors',alerts:'Tariff & alerts',scenes:'Edit scenes',names:'Names & icons'}).map(([k,n])=>`<button onclick="edit8('${k}')">${n}</button>`).join('')}<button onclick="mapDialog()">Map devices</button><button onclick="test81()">Test notification</button><button onclick="customise()">Display</button><button onclick="backups()">Backups</button><button onclick="journal()">Event log</button><button onclick="settings()">Sensor health</button></div>
  <p>${available('release')?entity('release').state==='on'?'Update available in Home Assistant':'No update reported':'Map the app update entity in System sensors.'}</p>
- <details><summary>Release notes · 8.0.0</summary>Health and recovery, Wake on LAN, power costs and alerts, six scenes, display controls and portable settings. Install future releases from Home Assistant Settings → Updates after backing up.</details>`)
+ <details><summary>Release notes · 8.1.0</summary>Wall layout, plug history, budgets, device health, PC controls and automatic VA and power factor. Install future releases from Home Assistant Settings → Updates after backing up.</details><details><summary>8.0.0 · Previous version</summary>Scenes, alarms, monitoring, tariff estimates and portable settings.</details>`)
 }
 function journal(){
  modal('Event log',`<div class=scroll8>${[...studio.log.map(([t,v])=>[t*1000,v]),...studio.events.map(e=>[Date.parse(e.at),e.slot+' · '+e.state])].sort((a,b)=>b[0]-a[0]).map(([t,v])=>`<div class=report>${esc(v)}<small>${esc(new Date(t).toLocaleString('en-AU',{timeZone:'Australia/Brisbane'}))}</small></div>`).join('')||'No events'}</div>`)
 }
-const nums8={rate:'AUD per kWh',supply:'Daily supply · AUD',threshold:'High demand · W (0 disables)',quiet:'Quiet reports · minutes (5–1440)',entry:'Entry delay · seconds',exit:'Exit delay · seconds'}
+const nums8={budget:'Monthly budget · AUD (0 disables)',standby:'Standby threshold · W per plug',vmin:'Low voltage · V (0 disables)',vmax:'High voltage · V (0 disables)',battery:'Low battery · %',refresh:'Dashboard heartbeat · 2–10 seconds',rate:'AUD per kWh',supply:'Daily supply · AUD',threshold:'High demand · W (0 disables)',quiet:'Quiet reports · minutes (5–1440)',entry:'Entry delay · seconds',exit:'Exit delay · seconds'}
 const pick8=(id,title,opts,v)=>`<label>${title}<select id="${id}">${opts.map(x=>`<option value="${x}" ${x===v?'selected':''}>${x||'No arm'}</option>`).join('')}</select></label>`
 function begin8(){editor={base:mapping,basePrefs:studio.prefs,ws}}
 function edit8(type){
  begin8();const p=studio.prefs;let body=''
- if(type==='systems')body=Object.entries(studio.groups).map(([name,g])=>`<b>${esc(name)}</b>`+Object.keys(g).map(k=>mapField([k,g[k],'sensor,binary_sensor,device_tracker'])).join('')).join('')+mapField(['wake','Only a Wake on LAN button','button'])+mapField(['release','Studio Control update','update'])+mapField(['tapo','Tapo power sensor for recovery','sensor','power'])
- if(type==='alerts')body=Object.keys(nums8).map(k=>`<label>${nums8[k]}<input id="v${k}" type=number required step=any min=0 value="${p[k]}"></label>`).join('')+`<small>Match the delays to Alarmo. Set 0 to hide estimates. Quiet reports alone never cause a reload.</small><label>iPhone notify action, optional<input id=notify8 placeholder="mobile_app_your_iphone" value="${esc(p.notify)}"></label><small>Alarm alerts use critical sound. Demand alerts are standard. Leave blank to disable both.</small>${pick8('recover8','Reload mapped Tapo entry after 5 min unavailable',['off','on'],p.recover?'on':'off')}<small>Disarmed only · up to once per hour. Reloading may temporarily interrupt devices on that entry.</small>`
+ if(type==='systems')body=Object.entries(studio.groups).map(([name,g])=>`<details><summary>${esc(name)}</summary><div class=fields>${Object.keys(g).map(k=>mapField([k,g[k],'sensor,binary_sensor,device_tracker'])).join('')}</div></details>`).join('')+mapField(['shutdown','PC shutdown · OS button only','button'])+mapField(['restart','PC restart · OS button only','button'])+mapField(['wake','Only a Wake on LAN button','button'])+mapField(['release','Studio Control update','update'])+mapField(['tapo','Tapo power sensor for recovery','sensor','power'])
+ if(type==='alerts')body=Object.keys(nums8).map(k=>`<label>${nums8[k]}<input id="v${k}" type=number required step=any min=0 value="${p[k]}"></label>`).join('')+`<small>Match the delays to Alarmo. Set 0 to hide estimates. Values are thresholds for dashboard warnings.</small><label>iPhone notify action, optional<input id=notify8 placeholder="mobile_app_your_iphone" value="${esc(p.notify)}"></label><small>Alarm alerts use critical sound. Demand alerts are standard. Leave blank to disable both.</small>${pick8('recover8','Reload mapped Tapo entry after 5 min unavailable',['off','on'],p.recover?'on':'off')}${pick8('stale8','Also recover stale numeric Tapo reports',['off','on'],p.stale?'on':'off')}<small>Requires reload enabled, another recently reporting meter and 5 extra minutes. Disarmed only · up to once per hour. Reloading may temporarily interrupt devices on that entry.</small>`
  if(type==='names')body=Object.keys(mapping).map(k=>`<label>${esc(k)} · ${esc(mapping[k])}<div class=row><input id="icon_${k}" maxlength=6 placeholder="◆" value="${esc(p.aliases[k]?.[1])}"><input id="name_${k}" maxlength=36 placeholder="Display name" value="${esc(p.aliases[k]?.[0])}"></div></label>`).join('')||'Map devices first'
  if(type==='scenes')body=p.scenes.map((s,i)=>`<details><summary>${esc(s.name)}</summary><div class=fields><label>Name<input id="n${i}" maxlength=30 value="${esc(s.name)}"></label>${['lights','audio','ac','fan','arm'].map(k=>pick8(k+i,k,{ac:['keep','cool','off'],fan:['keep','auto','high','low'],arm:['','arm_home','arm_away']}[k]||['keep','on','off'],s[k])).join('')}<label>Cooling · °C<input type=number required min=10 max=35 step=0.5 id="t${i}" value="${s.temp}"></label></div></details>`).join('')
  modal('Edit '+type,`<form id=form8 class=fields><div class="fields scroll8">${body}</div><small id=error8 role=alert></small><button class=primary>Save changes</button></form>`)
  $('#form8').onsubmit=e=>{
  e.preventDefault();const prefs=JSON.parse(JSON.stringify(p)),m={}
  if(type==='systems')dialog.querySelectorAll('select').forEach(x=>m[x.id.slice(4)]=x.value)
- if(type==='alerts'){for(const k in nums8)prefs[k]=Number($('#v'+k).value);prefs.notify=$('#notify8').value.trim().replace(/^notify\./,'');prefs.recover=$('#recover8').value==='on'}
+ if(type==='alerts'){for(const k in nums8)prefs[k]=Number($('#v'+k).value);prefs.notify=$('#notify8').value.trim().replace(/^notify\./,'');prefs.recover=$('#recover8').value==='on';prefs.stale=prefs.recover&&$('#stale8').value==='on'}
  if(type==='names')for(const k of Object.keys(mapping))prefs.aliases[k]=[$('#name_'+k).value,$('#icon_'+k).value]
  if(type==='scenes')prefs.scenes.forEach((s,i)=>{s.name=$('#n'+i).value;s.temp=Number($('#t'+i).value);for(const k of ['lights','audio','ac','fan','arm'])s[k]=$('#'+k+i).value})
  save8(m,prefs)
@@ -813,9 +822,10 @@ async function save8(m,prefs,extra={}){
  try{
  if(editor.ws!==ws)throw Error('Reconnect and reopen settings')
  if(m.wake&&m.wake!==mapping.wake&&!confirm('Confirm '+m.wake+' is a Wake on LAN button for the studio PC.'))return
- if(prefs.recover&&(!editor.basePrefs.recover||m.tapo&&m.tapo!==mapping.tapo)&&!confirm('Confirm the mapped power sensor belongs to Tapo and allow temporary interruption while disarmed.'))return
+ for(const key of ['shutdown','restart'])if(m[key]&&m[key]!==mapping[key]&&!confirm('Confirm '+m[key]+' is the dedicated PC '+key+' button. Never map a smart plug or network control.'))return
+ if(prefs.recover&&(prefs.stale!==editor.basePrefs.stale||!editor.basePrefs.recover||m.tapo&&m.tapo!==mapping.tapo)&&!confirm('Confirm the mapped power sensor belongs to Tapo and allow temporary interruption while disarmed.'))return
  await request('mapping',{base:editor.base,basePrefs:editor.basePrefs,mapping:m,prefs,...extra})
- if(box===$('#error8'))dialog.close();toast('Saved on Dell')
+ chart81=null;chartDue=0;if(box===$('#error8'))dialog.close();toast('Saved on Dell')
  }catch(e){box.textContent=e.message}
 }
 function backups(){
@@ -828,7 +838,7 @@ function backups(){
  if(!x.mapping||typeof x.mapping!=='object'||Array.isArray(x.mapping)||!Object.keys(x.mapping).length)throw Error('Missing mappings')
  const m={...Object.fromEntries(Object.keys(mapping).map(k=>[k,''])),...x.mapping}
  if(!confirm('Replace current settings? Check controls and mains plugs before importing.\n'+Object.entries(m).filter(([k,v])=>v).map(([k,v])=>k+' → '+v).join('\n')))return
- await save8(m,{...(x.prefs||studio.prefs),recover:false,notify:''},{energy_period:x.energy_period||'individual',meter_revision:x.meter_revision})
+ await save8(m,{...(x.prefs||studio.prefs),recover:false,stale:false,notify:''},{energy_period:x.energy_period||'individual',meter_revision:x.meter_revision})
  if(!dialog.open&&x.display){localStorage.setItem('studio8',JSON.stringify(x.display));stored();appearance()}
  }catch(e){$('#error8').textContent=e.message}
  }
@@ -840,11 +850,263 @@ function export8(){
 }
 function init8(){
  if(!document.body)return
- stored();appearance();matchMedia('(prefers-color-scheme: light)').addEventListener('change',appearance);setInterval(count8,1000)
+ stored();appearance();setInterval(()=>{loadGraph81();if(wakingUntil&&page81==='systems'){draw81();if(Date.now()>wakingUntil+30000)wakingUntil=0}},1500);matchMedia('(prefers-color-scheme: light)').addEventListener('change',appearance);setInterval(count8,1000)
  let y=null
  document.addEventListener('touchstart',e=>{y=window.scrollY===0&&!dialog.open&&!sceneBusy?e.touches[0].clientY:null},{passive:true})
  document.addEventListener('touchend',e=>{if(y!==null&&e.changedTouches[0].clientY-y>105&&!pending.size&&!dialog.open){connect();toast('Refreshing…')}y=null},{passive:true})
 }
 
+// Display and analysis for the 8.1 panel.
+const tabs81={home:['home','Overview'],security:['shield','Security'],climate:['snow','Climate'],meter:['bolt','Power'],cost:['chart','Costs'],network:['wifi','Network'],systems:['pc','Systems']}
+const colours81=['#f2c464','#69cbb6','#98aefc','#dc8b73']
+let page81='home',period81='day',inspect81=null,source81='total',chart81=null,chartDue=0,wakingUntil=0,chartLoading=false,chartError='',pcStep=null
+const periodLabels={day:'Today',week:'Week',month:'Month',year:'Year'}
+const fmt81=(n,d=1)=>Number.isFinite(n)?n.toLocaleString('en-AU',{maximumFractionDigits:d}):'—'
+const money81=n=>Number.isFinite(n)?'$'+n.toLocaleString('en-AU',{minimumFractionDigits:2,maximumFractionDigits:2}):'—'
+const sum81=a=>a.length&&a.every(Number.isFinite)?a.reduce((t,v)=>t+v,0):null
+const date81=t=>new Date(t).toLocaleString('en-AU',{timeZone:'Australia/Brisbane',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})
+function link81(k){
+ const s=available(k)?String(entity(k).state).toLowerCase():''
+ return ['on','home','connected','online','up','true','1'].includes(s)?'Online':['off','not_home','disconnected','offline','down','false','0'].includes(s)?'Offline':'Unknown'
+}
+function go81(k){
+ if(!tabs81[k])return
+ page81=k;inspect81=null
+ if(k==='network')source81='download'
+ else if(k==='meter')source81='ac'
+ else source81='total'
+ document.body.dataset.page=k;document.body.dataset.enter='yes';setTimeout(()=>document.body.dataset.enter='no',350)
+ if(dialog.open)dialog.close()
+ draw81();window.scrollTo(0,0);loadGraph81()
+}
+async function loadGraph81(){
+ if(document.hidden||!screenOn()||!['network','cost','meter'].includes(page81)||chartLoading||Date.now()<chartDue)return
+ chartLoading=true
+ try{
+ const s=ws,r=await request('charts')
+ if(ws===s&&connected){chart81=r.charts;chartError='';chartDue=Date.now()+15000}
+ }catch(e){chartError='History unavailable';chartDue=Date.now()+5000}
+ finally{chartLoading=false;draw81()}
+}
+function nav81(){
+ return Object.entries(tabs81).map(([key,[symbol,name]])=>`<button aria-label="${name}" aria-pressed="${key===page81}" onclick="go81('${key}')">${icon(symbol)}<span>${name}</span></button>`).join('')
+}
+function periodBar81(){
+ return `<div class="strip81">${Object.keys(periodLabels).map(k=>`<button aria-pressed="${period81===k}" onclick="period81='${k}';inspect81=null;draw81()">${periodLabels[k]}</button>`).join('')}</div>`
+}
+function costData81(period){
+ const p=studio.prefs,kind={day:'Daily',week:'Weekly',month:'Monthly',year:'Yearly'}[period]
+ const entries=mains.map(f=>({id:f.id,name:alias(f.id+'Power',f.label),v:reading(f.id,kind),colour:colours81[feeds.indexOf(f)]}))
+ const total=sum81(entries.map(x=>x.v)),cost=n=>n!==null&&p.rate>0?n*p.rate:null
+ const m=meterData(),today=cost(m.daily),month=cost(m.monthly)
+ const local=new Date(Date.now()+36000000),n=local.getUTCDate(),year=local.getUTCFullYear()
+ const days=new Date(Date.UTC(year,local.getUTCMonth()+1,0)).getUTCDate()
+ const daily=month===null?null:month/n+p.supply
+ const yesterday=cost(sum81([0,1,3].map(i=>chart81?.yesterday?.[i])))
+ return {entries,total,cost,amount:cost(total),today,month,yesterday,spent:month===null?null:month+n*p.supply,
+ monthProjection:daily===null?null:daily*days,annual:daily===null?null:daily*(new Date(Date.UTC(year,1,29)).getUTCMonth()===1?366:365),
+ hourly:cost(m.power===null?null:m.power/1000)}
+}
+function split81(data){
+ const {entries,total,cost,amount}=data
+ let offset=0
+ const arcs=entries.map(e=>{
+ const share=total>0?e.v/total*100:0
+ const shape=share?`<circle cx="60" cy="60" r="48" pathLength="100" fill="none" stroke="${e.colour}" stroke-dasharray="${share} ${100-share}" stroke-dashoffset="-${offset}" stroke-width="11"/>`:''
+ offset+=share;return shape
+ }).join('')
+ return `<article class="box81 share81"><div class="cap81">Usage split · ${periodLabels[period81]}</div>
+ <div class="split81"><div class="ring81"><svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="48" stroke="var(--line)" fill="none" stroke-width="11"/>${arcs}</svg>
+ <div><strong>${money81(amount)}</strong><small>${fmt81(total)} kWh</small></div></div>
+ <div class="parts81">${entries.map(e=>`<button style="--ink:${e.colour}" aria-pressed="${source81===e.id}" onclick="choose81('${e.id}')"><div><i></i>${esc(e.name)}<b>${total>0?fmt81(e.v/total*100)+'%':'—'}</b></div><div class="line81"><i style="width:${total>0?100*e.v/total:0}%"></i></div><div><small>${fmt81(e.v,2)} kWh</small><b>${money81(cost(e.v))}</b></div></button>`).join('')}</div></div>
+ <small>${total===null?'Map all three main meters for this period. ':''}Production PC is included in Network + Desk. Supply charges are excluded.</small></article>`
+}
+function metric81(name,val,sub=''){return `<div class="metric81"><small>${name}</small><strong>${val}</strong>${sub?'<small>'+sub+'</small>':''}</div>`}
+function bill81(){
+ const x=costData81(period81),p=studio.prefs
+ const diff=x.today!==null&&x.yesterday!==null?x.today-x.yesterday:null
+ return `<div class=title81><h1>Operating costs</h1><button onclick="edit8('alerts')">${p.rate?'$'+p.rate+' / kWh':'Set tariff'}</button></div>
+ <div class="metrics81">${metric81('Running now',money81(x.hourly),'/ hour · usage')+metric81('Today',money81(x.today),diff===null?'No previous day':(diff>=0?'+':'−')+money81(Math.abs(diff))+' vs yesterday')+metric81('This week',money81(costData81('week').amount),'Usage')+metric81('This month',money81(x.month),'Usage')+metric81('This year',money81(costData81('year').amount),'Usage')}</div>
+ <div class="board81">${graph81('cost')+split81(x)}</div>
+ <article class="box81"><div class="cap81">Outlook · AUD</div><div class="metrics81 forecast81">${metric81('Month with supply',money81(x.spent))+metric81('Projected month',money81(x.monthProjection))+metric81('Projected year',money81(x.annual))+metric81('Yesterday',money81(x.yesterday),'Last daily reading')}</div>
+ ${p.budget>0&&x.spent!==null?`<div class=budget81>${money81(x.spent)} of ${money81(p.budget)} · ${fmt81(x.spent/p.budget*100)}%<progress max="${p.budget}" value="${Math.min(p.budget,x.spent)}"></progress></div>`:'<small>Set a monthly budget in Tariff & alerts to track spending.</small>'}
+ <small>Projections use the average so far this month including today and ${money81(p.supply)} daily supply. Partial meter periods can understate costs.</small></article>`
+}
+function choose81(k){source81=k===source81&&page81==='cost'?'total':k;inspect81=null;draw81()}
+function label81(key){
+ if(period81==='day')return key.slice(-2)+':00'
+ if(period81==='year')return new Date(key+'-01T12:00:00Z').toLocaleString('en-AU',{month:'short'})
+ return new Date(key+'T12:00:00Z').toLocaleString('en-AU',{day:'numeric',month:'short'})
+}
+function graph81(kind){
+ const net=kind==='net',cost=kind==='cost',src=source81,rate=studio.prefs.rate
+ const series=chart81?.[period81]||[]
+ const choices=net?[['download','Download'],['upload','Upload']]:[...(cost?[['total','All']]:[]),...feeds.map(f=>[f.id,f.id==='desk'?'Desk':f.id==='pc'?'PC':f.label])]
+ const idx=net?(src==='download'?5:6):feeds.findIndex(f=>f.id===src)+1
+ const ink=idx>=1&&idx<=4?colours81[idx-1]:net?'#69cbb6':'#f2c464'
+ const vals=series.map(r=>cost?(rate>0?sum81((src==='total'?[1,2,4]:[idx]).map(i=>Number.isFinite(r[i]?.[3])?r[i][3]*rate:null)):null):r[idx]?.[0]??null)
+ const hi=Math.max(.00001,...vals.filter(Number.isFinite))
+ const chosen=Number.isFinite(vals[inspect81])?inspect81:vals.reduce((a,v,i)=>v===null?a:i,-1)
+ const step=(d,label,arrow)=>{
+ let next=chosen+d
+ while(next>=0&&next<vals.length&&!Number.isFinite(vals[next]))next+=d
+ return `<button class="jump81" aria-label="${label} reading" ${next<0||next>=vals.length?'disabled':''} onclick="inspect81=${next};draw81()">${arrow}</button>`
+ }
+ const money=n=>!Number.isFinite(n)?'—':n>0&&n<.01?'< $0.01':money81(n)
+ const show=n=>cost?money(n):Number.isFinite(n)?fmt81(n,2)+(net?' Mbps':' W'):'—'
+ const valid=vals.some(Number.isFinite)
+ return `<article class="box81 graph81" style="--ink:${ink}"><div class=bar81><b>${cost?'Sampled cost':net?'WAN traffic':'Average power'}</b>${periodBar81()}</div>
+ <div class="chips81">${choices.map(([k,v])=>`<button onclick="choose81('${k}')" aria-pressed="${src===k}">${esc(v)}</button>`).join('')}</div>
+ <div class="bar81 probe81"><strong>${show(vals[chosen])}</strong>${valid?step(-1,'Previous','‹'):''}<small>${series[chosen]?label81(series[chosen][0]):chartError||'Waiting for samples'}</small>${valid?step(1,'Next','›'):''}</div>
+ <div class="bars81">${valid?vals.map((v,i)=>`<button aria-label="${label81(series[i][0])} ${show(v)}" aria-pressed="${chosen===i}" onclick="inspect81=${i};draw81()" ${v===null?'disabled':''}><i style="height:${v===null?0:Math.max(2,100*v/hi)}%"></i></button>`).join(''):'<small>'+(cost&&!rate?'Enter your electricity rate.':'History builds as mapped devices report.')+'</small>'}</div>
+ <div class=bar81><small>${series.length?label81(series[0][0]):''}</small><small>${series.length?label81(series.at(-1)[0]):''}</small></div>
+ <small>Tap a bar to inspect. ${cost?'Estimated from sampled watts at the current tariff. Totals use kWh meters.':'Gaps mark missing samples.'}</small></article>`
+}
+function plugStats81(){
+ const rows=chart81?.[period81]||[]
+ const peak=a=>a.some(Number.isFinite)?Math.max(...a.filter(Number.isFinite)):null
+ return `<article class=box81><div class=cap81>Plug details · ${periodLabels[period81]}</div>${meterData().rows.map((f,i)=>{
+ const data=rows.map(x=>x[i+1]).filter(Boolean)
+ const a=peak(data.map(r=>r[2])),w=peak(data.map(r=>r[1])),standby=sum81(data.filter(r=>r[5]).map(r=>r[4]))
+ return `<div class=peak81><b>${esc(alias(f.id+'Power',f.label))}</b><strong>${money81(f.w!==null&&studio.prefs.rate?f.w*studio.prefs.rate/1000:null)}/h</strong>
+ <small>Peak ${fmt81(w)} W · ${fmt81(a,2)} A</small><small>Standby ${fmt81(standby,3)} kWh</small></div>`
+ }).join('')}<small>Measured peaks · Standby estimates include samples at or below ${studio.prefs.standby} W. PC is a submeter.</small></article>`
+}
+function warn81(){
+ const p=studio.prefs,out=[]
+ if(wall&&page81==='home'&&studio.high)out.push('High demand')
+ if(mapping.tapo&&(!available('tapo')||Date.now()-reportAt('tapo')>p.quiet*60000))out.push('Check Tapo reports')
+ for(const f of feeds){
+ const v=reading(f.id,'Voltage')
+ if(v!==null&&((p.vmin&&v<p.vmin)||(p.vmax&&v>p.vmax)))out.push(f.label+' '+fmt81(v)+' V')
+ }
+ for(const [k,name] of Object.entries(studio.groups['Security batteries']||{})){
+ if(available(k)&&Number(entity(k).state)<=p.battery)out.push(name+' battery '+entity(k).state+'%')
+ }
+ for(const [k,name] of [['wan','Internet'],['gateway','Gateway'],['ap','AP'],['lanSwitch','Switch']]){
+ if(mapping[k]&&link81(k)!=='Online')out.push(name+' '+link81(k).toLowerCase())
+ }
+ return out
+}
+function health81(){
+ const keys=['gateway','wan','ap','lanSwitch'].filter(k=>mapping[k])
+ const ok=keys.filter(k=>link81(k)==='Online').length
+ return keys.length?ok+' / '+keys.length+' online':'Map devices'
+}
+function duration81(sec){
+ if(!Number.isFinite(sec)||sec<0)return '—'
+ return [Math.floor(sec/86400)+'d',Math.floor(sec%86400/3600)+'h',Math.floor(sec%3600/60)+'m'].filter((v,i)=>i===2||parseInt(v)).join(' ')
+}
+function ramGB81(k){
+ if(!available(k))return null
+ const n=Number(entity(k).state)*({GB:1,GiB:1.073741824,MB:.001,MiB:.001048576,kB:.000001,KiB:.000001024,B:1e-9}[entity(k).attributes.unit_of_measurement]??NaN)
+ return Number.isFinite(n)?n:null
+}
+function device81(k){
+ if(!available(k))return 'Unavailable'
+ const e=entity(k),u=e.attributes.unit_of_measurement,n=Number(e.state)
+ if(k.endsWith('Boot')){
+ const scale={s:1,min:60,h:3600,d:86400,ms:.001}[u]
+ if(scale&&Number.isFinite(n))return duration81(n*scale)
+ if(!Number.isFinite(n)&&Number.isFinite(Date.parse(e.state)))return duration81((Date.now()-Date.parse(e.state))/1000)
+ }
+ if(['pcRam','hostRam'].includes(k)){
+ const total=ramGB81(k+'Total'),used=ramGB81(k+'Used')??ramGB81(k)??(total&&u==='%'?n*total/100:null)
+ if(total&&used!==null)return fmt81(used)+' / '+fmt81(total)+' GB · '+fmt81(used*100/total)+'%'
+ if(used!==null&&u==='%')return fmt81(used)+' GB · '+fmt81(n)+'%'
+ }
+ if(['wan','gateway','lanSwitch','ap','pcOnline'].includes(k)&&link81(k)!=='Unknown')return link81(k)
+ return value(k)
+}
+function equipment81(name){
+ const g=studio.groups[name]||{},keys=Object.keys(g).filter(k=>mapping[k])
+ return `<article class=box81><div class=bar81><h2>${esc(name)}</h2><button class=textBtn onclick="edit8('systems')">Map</button></div>
+ <div class=devices81>${keys.map(k=>`<div><small>${esc(alias(k,g[k]))}</small><b class="${!available(k)||link81(k)==='Offline'&&['gateway','wan','lanSwitch','ap','pcOnline'].includes(k)?'bad81':''}">${device81(k)}</b><small>${esc(age(reportAt(k)))}</small></div>`).join('')||'<small>Map the available Home Assistant sensors.</small>'}</div></article>`
+}
+function timeline81(type){
+ const securityLog=type==='security'
+ const rows=securityLog?(studio.events||[]).map(e=>[Date.parse(e.at),e.slot,zoneState(e.slot,e.state)]):(chart81?.changes||studio.links||[]).filter(r=>type==='pc'?r[1]==='pcOnline':r[1]!=='pcOnline').map(r=>[r[0]*1000,r[1],r[2]])
+ return `<article class=box81><div class=cap81>${securityLog?'Security activity':type==='pc'?'PC connection history':'Connectivity & outages'}</div>
+ <div class=timeline81>${rows.map(([t,k,state])=>`<div><i class="${['Offline','Triggered','Open'].includes(state)?'bad81':''}"></i><b>${esc(k==='pcOnline'?'Studio PC':studio.groups.UniFi?.[k]||labels[k]||k)} · ${esc(state)}</b><small>${esc(date81(t))}</small></div>`).join('')||'<small>No changes recorded yet.</small>'}</div></article>`
+}
+function wakeLine81(){
+ if(!wakingUntil)return ''
+ if(link81('pcOnline')==='Online'){wakingUntil=0;return '<small class=ok81>PC online</small>'}
+ const left=Math.ceil((wakingUntil-Date.now())/1000)
+ return left>0?`<small>Waiting for the PC · ${left}s</small><progress value="${90-left}" max=90></progress>`:'<small>Wake not confirmed. Check power and reachability.</small>'
+}
+function pc81(){
+ return `<article class=box81><div class=cap81>PC controls</div>${wakeLine81()}<div class=chips81><button onclick="wakePC()" ${!mapping.wake||!connected||link81('pcOnline')==='Online'?'disabled':''}>Wake PC</button>
+ ${['restart','shutdown'].map(k=>`<button onclick="prepare81('${k}')" ${!mapping[k]||link81('pcOnline')!=='Online'?'disabled':''}>${k==='shutdown'?'Shut down':'Restart'}</button>`).join('')}</div>
+ <small>Requires dedicated OS buttons. These actions leave mains power connected.</small></article>`
+}
+async function prepare81(op){
+ if(sceneBusy||!screenOn()||!mapping[op]||link81('pcOnline')!=='Online')return
+ const expected=mapping[op],session=ws
+ if(!confirm('Request '+op+' for Studio PC? Save your work before continuing.'))return
+ try{
+ const r=await request('pcPrepare',{operation:op,expected})
+ if(ws!==session||document.hidden||dialog.open)return
+ pcStep={session,expected,operation:op,challenge:r.challenge}
+ modal('Confirm PC '+op,`<p>Unsaved work may be lost. Enter <b>${op.toUpperCase()}</b> within 30 seconds.</p><small>${esc(expected)}</small><input id=confirm81 autocomplete=off aria-label="Confirmation word"><button class=cut onclick="execute81()">Confirm ${op}</button><button onclick="dialog.close()">Cancel</button>`)
+ }catch(e){toast(e.message)}
+}
+async function execute81(){
+ const job=pcStep
+ if(!job||job.session!==ws||document.hidden||!screenOn()||link81('pcOnline')!=='Online')return
+ const word=$('#confirm81').value.trim()
+ if(word!==job.operation.toUpperCase()){toast('Check the confirmation word');return}
+ pcStep=null;dialog.close()
+ try{await request('pcConfirm',{operation:job.operation,challenge:job.challenge,expected:job.expected,confirm:word});toast('PC request sent')}catch(e){toast(e.message)}
+}
+async function test81(){
+ try{await request('notifyTest');toast('Standard test sent. Check your phone.')}catch(e){toast(e.message)}
+}
+function overview81(){
+ const state=alarmState(),message=alarmNames[state]||'Check alarm',spec=tempSpec(),m=meterData(),p=studio.prefs
+ const light=lightState(),audio=plugState('audio'),set=spec&&acOn()&&entity('ac')?.state==='cool'&&!busy
+ const switcher=(label,symbol,on,handler,enabled)=>`<button class="switch81" aria-pressed="${on==='on'}" onclick="${handler}" ${enabled?'':'disabled'}>${icon(symbol)}<b>${label}</b><span>${on==='on'?'On':on==='off'?'Off':'—'}</span></button>`
+ const tile=(k,symbol,label,body)=>`<article class="tile81 tile-${k}" style="order:${layout.indexOf(k)}" ${hiddenCards.includes(k)?'hidden':''}><button class=tileHead81 onclick="go81('${k}')">${icon(symbol)}${label}<span>↗</span></button>${body}</article>`
+ const temp=available('temp')?fmt81(Number(entity('temp').state))+'°':'—'
+ const charge=costData81('day')
+ return `<div class=overview81>
+ ${tile('climate','snow','Climate',`<div class=clim81><div class="dial81 ${acOn()?'active81':''}"><b>${temp}</b><small>Room</small></div><div><b>${acOn()?'Cooling':available('ac')?'Off':'Check unit'}</b><small>Outside ${outsideTemp()}</small></div></div>
+ <div class=steps81><button aria-label="Lower temperature" onclick="stepTemp(-1)" ${set?'':'disabled'}>−</button><b>${spec?fmt81(spec.t)+'°':'—'}</b><button aria-label="Raise temperature" onclick="stepTemp(1)" ${set?'':'disabled'}>+</button><button aria-label="Aircon power" onclick="acToggle()" aria-pressed="${acOn()}" ${available('ac')&&!busy?'':'disabled'}>${icon('power')}</button></div>`)}
+ ${tile('security','shield','Security',`<button class="guard81 ${state==='triggered'||state==='unavailable'?'bad81':''}" onclick="go81('security')"><b>${esc(message)}</b><small>${esc(zoneWarning()||'All mapped zones clear')}</small></button><div class=zones81>${zones.map(k=>`<span>${icon(k==='motion'?'motion':'door')}${esc(zoneState(k,entity(k)?.state))}</span>`).join('')}</div>`)}
+ ${tile('systems','pc','Studio',`<div class=quick81>${switcher('Mood lights','bulb',light,'toggleLight()',light&&!lightPending&&!sceneBusy)}${switcher('Desk audio','audio',audio,"promptPlug('audio')",audio&&!sceneBusy)}</div>`)}
+ ${tile('meter','bolt','Live power',`<button class=read81 onclick="go81('meter')"><strong>${watts(m.power)}</strong><small>${m.power===null?'Check main meters':p.rate?money81(charge.hourly)+' / hour':'Current demand'}</small></button>`)}
+ ${tile('cost','chart','Today',`<button class=read81 onclick="go81('cost')"><strong>${money81(charge.today)}</strong><small>${fmt81(m.daily,2)} kWh · usage</small>
+ <div class=shareStrip81>${charge.total>0?charge.entries.map(e=>`<i style="background:${e.colour};width:${100*e.v/charge.total}%"></i>`).join(''):''}</div></button>`)}
+ <article class="tile81 tile-net" style="order:${layout.indexOf('network')}" ${hiddenCards.includes('network')?'hidden':''}><button class=tileHead81 onclick="go81('network')">${icon('wifi')}Network<span>↗</span></button><button class=read81 onclick="go81('network')"><strong>${available('latency')?value('latency'):esc(link81('wan'))}</strong><small>${health81()} · PC ${esc(link81('pcOnline'))}</small></button></article>
+ </div>`
+}
+function draw81(){
+ if(!document.body)return
+ setContent($('#nav81'),nav81())
+ const target=$('#view81'),info=$('#extra81')
+ const ok=studio&&connected
+ const urgent=['triggered','pending','arming'].includes(alarmState())||!available('alarm')
+ if(pcStep&&(!screenOn()||link81('pcOnline')!=='Online'||mapping[pcStep.operation]!==pcStep.expected)){pcStep=null;dialog.close()}
+ const warnings=ok?warn81():[]
+ $('#warning8').textContent=urgent?warning8():[...warnings,wall&&page81==='home'?'':warning8()].filter(Boolean).join(' · ')
+ $('#warning8').onclick=()=>urgent?go81('security'):settings()
+ if(!ok){chart81=null;chartDue=0;setContent(target,'<div class=box81>Waiting for Home Assistant · controls locked</div>');setContent(info,'');return}
+ const page={
+ home:()=>overview81(),
+ cost:()=>bill81(),
+ network:()=>`<div class=title81><h1>Network</h1><b>${health81()}</b></div><div class=board81>${equipment81('UniFi')}<div class=stack81>${graph81('net')+timeline81('network')}</div></div>`,
+ systems:()=>`<div class=title81><h1>Systems</h1><button onclick="edit8('systems')">Map sensors</button></div><div class=board81><div class=stack81>${equipment81('Studio PC')+pc81()}</div><div class=stack81>${equipment81('Dell host')+timeline81('pc')}</div></div>`,
+ security:()=>'<div class=title81><h1>Security</h1><button onclick="test81()">Test notification</button></div>',
+ climate:()=>'<div class=title81><h1>Climate</h1><button onclick="mapDialog()">Map devices</button></div>',
+ meter:()=>'<div class=title81><h1>Power</h1><button onclick="go81(\'cost\')">Operating costs ↗</button></div>'
+ }
+ setContent(target,page[page81]())
+ setContent(info,page81==='security'?equipment81('Security batteries')+timeline81('security'):page81==='meter'?graph81('power')+plugStats81():page81==='climate'?`<article class=box81><div class=cap81>Last reports</div>${['temp','humidity','ac','fridge','freezer','outside'].map(k=>`<div class=report><b>${esc(alias(k,labels[k]||'Outside'))}</b><small>${esc(age(reportAt(k)))}</small></div>`).join('')}</article>`:'')
+}
+
+function filter81(q){
+ const terms={'System sensors':'unifi network temperature pc wake shutdown update dell battery','Tariff & alerts':'tapo price energy budget voltage recovery notification fresh refresh','Map devices':'lights aircon sensors power meters alarm','Display':'wall ipad theme full screen'}
+ dialog.querySelectorAll('.choices button').forEach(x=>x.hidden=!(x.textContent+' '+(terms[x.textContent]||'')).toLowerCase().includes(q.trim().toLowerCase()))
+}
 render();init8();
 startIngress();

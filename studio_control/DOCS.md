@@ -80,3 +80,21 @@ Use [Utility Meter helpers](https://www.home-assistant.io/integrations/utility_m
 Use Edit scenes to choose lights, audio, thermostat, temperature, fan and optional arm mode. Studio Open requests lights and audio on, 16 °C cooling and high fan. Close turns those three off. Away adds an arm-away PIN prompt after shutdown. Night leaves climate unchanged by default, turns lights and audio off and prompts to arm home. Review Working and Presentation before use. The scenes never disarm. Keep the page open. Partial changes remain if a later step fails or the PIN is cancelled. Verify physical state, especially IR devices. Review existing automations for conflicting commands.
 
 Display lets you move and hide cards and choose theme or wall mode. Full screen depends on browser and iframe permission. Pull down from the top to reconnect when idle. Portable JSON includes entity names and settings. On import, re-enable notifications and recovery manually after checking all mappings.
+
+## V8.1 electrical readings
+
+Open Power & energy → Live power. For each plug map real power, voltage and measured current from that same device in Map meters. Use RMS voltage and current. Leave the optional factor blank unless the device reports one. Values are derived in the dashboard only.
+
+Apparent power in VA is volts × measured amps. Calculated power factor is 100 × watts / VA. Sensor means a mapped factor, including a user-created helper. Calculated means the dashboard derived the value. Estimated amps never feed back into this calculation. At zero VA the factor is undefined. If readings arrive at different times the ratio may be unreliable, especially during load changes. A result above 100% is suppressed. The quiet-report threshold applies when timestamps are available. Cost totals remain based on kWh.
+
+## Using the V8.1 panel
+
+Tap the monitor icon for Display. Enter wall mode on the iPad, choose a theme and move or hide overview tiles on that device. Tap a tile heading for details. Use Display again to exit. The compact view works even where iOS or the Home Assistant app keeps its own navigation visible.
+
+Open Costs and choose a period. Tap a contribution or source to filter the chart, then tap a bar or step between readings with the arrows. The PC is downstream of Network + Desk and remains available for inspection without being added twice. Totals use the corresponding daily, weekly, monthly and yearly kWh entities. Missing main meters leave totals blank. Enter a flat AUD/kWh rate, daily supply charge and optional monthly budget. Only the outlook and budget include supply. The annual projection assumes this month's daily average continues.
+
+The sampled chart starts on installation. It uses Brisbane calendar periods, 15-second observations and the current tariff, so partial coverage can differ from billed consumption. Peak readings are observed samples. Standby estimates use the configured low-load threshold. History in /data/usage81.json retains up to 49 hourly, 40 daily and 13 monthly buckets, normally saved every five minutes. Remapping a plug's watts, current or daily meter clears its sampled history.
+
+Map optional UniFi status, rate and diagnostic sensors, door and motion battery percentages, Dell and PC telemetry in Settings. Use actual traffic rates for WAN history. Port link speed is capacity. Outage and PC timelines begin with observed status. Set up notification delivery and test it before relying on alerts. Tapo recovery is opt-in. A reload can briefly interrupt other entities on the same integration entry. Keep recovery off until you have verified the power sensor and Alarmo mapping.
+
+Use separate Home Assistant button entities for Wake, Restart and Shutdown. Only map verified OS-level actions for the latter two. Anyone with panel access may be able to use these commands. An online PC, matching mapping and typed confirmation within 30 seconds are required for restart or shutdown. Save work first. Leave unmapped to omit remote power commands.

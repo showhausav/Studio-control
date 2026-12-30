@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import secrets, history81
 import asyncio, json, os, time, math
 from pathlib import Path
 from datetime import datetime
@@ -116,6 +117,10 @@ class Bridge:
         if any(valid.get(k)!=previous.get(k) for k in ('alarm','tapo')):self.monitor.bad=None
         if any(valid.get(k)!=previous.get(k) for k in ('deskPower','acPower','audioPower')):
             self.monitor.series.clear();self.monitor.data.update(peak=None,high=False);self.monitor.write()
+        commands=[valid[k] for k in ('restart','shutdown','wake') if valid.get(k)]
+        if len(commands)!=len(set(commands)):raise ValueError('Map separate PC buttons')
+        self.monitor.challenge.clear()
+        self.monitor.history.reset(previous,valid)
         save_private(updated)
         self.c=updated
         if any(previous.get(k)!=valid.get(k) for k in SECURITY):
@@ -195,7 +200,7 @@ class Bridge:
                 self.monitor.event(self.activity[0])
     async def heartbeat(self):
         while True:
-            await asyncio.sleep(2);await self.broadcast()
+            await asyncio.sleep(self.monitor.prefs()['refresh']);await self.broadcast()
     async def action(self,m):
         slot=m.get('slot');action=m.get('action');eid=self.c.get('mapping',{}).get(slot);state=self.states.get(eid)
         if not self.online or not state or state['state'] in ('unavailable','unknown'):raise ValueError('Mapped device unavailable')
@@ -264,6 +269,34 @@ class Bridge:
         async with self.http.post(f'{HA}/api/services/{domain}/{service}',json=payload,headers={'Authorization':'Bearer '+os.environ['SUPERVISOR_TOKEN']},timeout=ClientTimeout(total=8)) as r:
             if r.status>=400:raise ValueError(f'Home Assistant rejected the request ({r.status})')
             await r.read()
+    async def extra(self,ws,m):
+        h=self.monitor;now=time.time()
+        if m['type']=='charts':return {'charts':h.history.view(now)}
+        if m['type']=='notifyTest':
+            target=h.prefs()['notify']
+            if not target or now-h.tested<30:raise ValueError('Save the iPhone notification target and wait 30 seconds between tests.')
+            h.tested=now
+            await self.service('notify',target,{'title':'Studio Control','message':'Test notification · no alarm event'})
+            h.log('Test notification requested')
+            return {}
+        key=m.get('operation')
+        if key not in ('shutdown','restart'):raise ValueError('Invalid operation')
+        b=h.get(key);eid=b.get('entity_id')
+        if not eid or not eid.startswith('button.') or b.get('state')=='unavailable' or eid!=m.get('expected'):
+            raise ValueError('Verify the PC button mapping')
+        if history81.status(h.get('pcOnline'))!='Online':raise ValueError('PC must report online')
+        if now-h.lastpc<60:raise ValueError('Wait one minute between PC requests')
+        if m['type']=='pcPrepare':
+            token=secrets.token_urlsafe(20)
+            h.challenge[ws]=(key,eid,token,self.epoch,now)
+            return {'challenge':token}
+        challenge=h.challenge.pop(ws,None)
+        if not challenge or challenge[:4]!=(key,eid,m.get('challenge'),self.epoch) or not 0<=now-challenge[4]<=30 or m.get('confirm')!=key.upper():
+            raise ValueError('Confirmation expired or incorrect')
+        h.lastpc=now
+        await self.service('button','press',{'entity_id':eid})
+        h.log('PC '+key+' requested')
+        return {}
     async def handle(self,request):
         ws=web.WebSocketResponse(heartbeat=15,max_msg_size=32768);await ws.prepare(request)
         try:
@@ -275,7 +308,10 @@ class Bridge:
                     m=json.loads(msg.data)
                     if not isinstance(m,dict):raise ValueError('Invalid message')
                     if not self.online:raise ValueError('Home Assistant offline')
-                    if m.get('type')=='mapping':
+                    extra={}
+                    if m.get('type') in ('pcPrepare','pcConfirm','notifyTest','charts'):
+                        extra=await self.extra(ws,m)
+                    elif m.get('type')=='mapping':
                         if m.get('base',self.c['mapping'])!=self.c['mapping']:raise ValueError('Mapping changed elsewhere. Reopen Map devices.')
                         self.update_mapping(m)
                         await self.broadcast()
@@ -288,17 +324,17 @@ class Bridge:
                         self.monitor.log('PC wake requested')
                     elif m.get('type')=='action':await self.action(m)
                     else:raise ValueError('Unsupported request')
-                    await ws.send_json({'type':'result','id':m.get('id'),'ok':True})
+                    await ws.send_json({'type':'result','id':m.get('id'),'ok':True,**extra})
                 except ValueError as e:await ws.send_json({'type':'result','id':m.get('id') if isinstance(m,dict) else None,'ok':False,'error':str(e)[:200]})
                 except Exception:await ws.send_json({'type':'result','id':m.get('id') if isinstance(m,dict) else None,'ok':False,'error':'Request could not be completed; verify actual device state'})
         except Exception:pass
-        finally:self.clients.discard(ws);await ws.close()
+        finally:self.monitor.challenge.pop(ws,None);self.clients.discard(ws);await ws.close()
         return ws
     async def lifecycle(self,app):
         self.http=ClientSession(timeout=ClientTimeout(total=10));tasks=[asyncio.create_task(self.sync()),asyncio.create_task(self.heartbeat()),asyncio.create_task(self.monitor.run())]
         yield
         for t in tasks:t.cancel()
-        await asyncio.gather(*tasks,return_exceptions=True);await self.http.close()
+        await asyncio.gather(*tasks,return_exceptions=True);await self.http.close();self.monitor.history.save()
 
 
 @web.middleware
