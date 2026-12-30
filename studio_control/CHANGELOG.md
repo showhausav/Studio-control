@@ -1,3 +1,9 @@
+# 8.1.1
+
+* Show only the alarm and PIN disarm control on a wall display when Alarmo reports Armed Away. Restore the overview on confirmed disarm.
+* Centre the lock and unlock symbols in wall mode. Keep the regular dashboard and Arm Home navigation available.
+* Keep the wall display restricted while the alarm status is unavailable. No changes to saved mappings.
+
 # 8.1.0
 
 * Added the iPad wall overview, seven detail and control tabs, and touch controls for chart navigation.

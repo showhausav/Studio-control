@@ -67,12 +67,14 @@ function setContent(node,html){
 const outsideSlot=['outside','Outside air','weather,sensor'];
 const lightSlot=['lights','Lighting smart plug','switch'];
 let lightPending=null;
-function modal(title,body,large=false){pinAction=null;plugPrompt=null;dialog.className=large?'large':'';dialog.innerHTML='<div class=data><h2 id=modalHeading>'+esc(title)+'<button class="plain push" aria-label="Close dialog" onclick="dialog.close()">'+icon('close')+'</button></h2>'+body+'</div>';if(!dialog.open)dialog.showModal()}
+function modal(title,body,large=false,disarm=false){
+ if(wallRestricted81()&&!disarm)return
+ pinAction=null;plugPrompt=null;dialog.className=large?'large':'';dialog.innerHTML='<div class=data><h2 id=modalHeading>'+esc(title)+'<button class="plain push" aria-label="Close dialog" onclick="dialog.close()">'+icon('close')+'</button></h2>'+body+'</div>';if(!dialog.open)dialog.showModal()}
 
 function failPending(){for(const item of pending.values()){clearTimeout(item.timer);item.reject(Error('Connection lost. Check the device.'))}pending.clear()}
 function updateStatus(text){status=text;render()}
 function settings(){
-  modal('Sensor health','<small>Home Assistant on Dell · Studio Control 8.1.0</small><div id=reports></div><div class=panelActions><button onclick="dialog.close();connect()">Reconnect</button><button class=primary onclick="mapDialog()" '+(connected?'':'disabled')+'>Map devices</button></div>',true)
+  modal('Sensor health','<small>Home Assistant on Dell · Studio Control 8.1.1</small><div id=reports></div><div class=panelActions><button onclick="dialog.close();connect()">Reconnect</button><button class=primary onclick="mapDialog()" '+(connected?'':'disabled')+'>Map devices</button></div>',true)
   reports()
 }
 function age(t){
@@ -136,13 +138,19 @@ function connect(){
 function startIngress(){
   connect()
   document.addEventListener('visibilitychange',()=>{
-    if(document.hidden){if(pinAction||plugPrompt||pcStep)dialog.close()}
-    else if(!ws||ws.readyState>1||Date.now()-last>12000)connect()
+    if(document.hidden){
+      if(pinAction||plugPrompt||pcStep)dialog.close()
+      if(wall)syncWall81()
+    }
+    else if(wall||!ws||ws.readyState>1||Date.now()-last>12000)connect()
   })
   window.addEventListener('online',connect)
   setInterval(()=>{if(ws&&last&&Date.now()-last>25000&&connected){connected=false;updateStatus('Data stale · controls disabled');ws.close()}},3000)
 }
-function request(type,data={}){return new Promise((resolve,reject)=>{if(!screenOn()||ws?.readyState!==1)return reject(Error('Home Assistant offline'));const id=++seq,timer=setTimeout(()=>{pending.delete(id);reject(Error('Request timed out; check actual device state.'))},12000);pending.set(id,{resolve,reject,timer});ws.send(JSON.stringify({id,type,...data}))})}
+function request(type,data={}){
+ if(wallRestricted81()&&!(!document.hidden&&type==='action'&&data.slot==='alarm'&&data.action==='disarm'&&
+    data.expected_entity===mapping.alarm&&canAlarm('disarm')))return Promise.reject(Error('Wall panel locked'))
+ return new Promise((resolve,reject)=>{if(!screenOn()||ws?.readyState!==1)return reject(Error('Home Assistant offline'));const id=++seq,timer=setTimeout(()=>{pending.delete(id);reject(Error('Request timed out; check actual device state.'))},12000);pending.set(id,{resolve,reject,timer});ws.send(JSON.stringify({id,type,...data}))})}
 function friendly(e){return String(e?.attributes?.friendly_name||e?.entity_id||'Unknown entity')}
 
 
@@ -358,7 +366,7 @@ function security(){
   return `<section id=security class=security>
     <h2>${icon('shield')}Security<button class="textBtn push" onclick="alarmActivity()" ${connected&&bridgeVersion>=5?'':'disabled'}>${icon('clock')}Activity</button></h2>
     <div class="alarmHero ${urgent?'danger':armed?'protected':ready||state==='arming'?'standby':''}" role=status>
-      <div class=badge>${icon(urgent?'alert':armed?'check':ready?'unlock':'shield')}</div>
+      <div class=badge>${icon(wall?wallSymbol81(state):urgent?'alert':armed?'check':ready?'unlock':'shield')}</div>
       <div><strong>${esc(name)}</strong><small>${subtext}</small></div>
     </div>
     <div class=securityActions>
@@ -386,6 +394,7 @@ function digit(n){
   $('#alarmError').textContent='';
 }
 function keypad(action){
+  if(wallRestricted81()&&(document.hidden||action!=='disarm'))return;
   if(!screenOn()||!canAlarm(action)||alarmPending)return;
   const label=actions[action],expected=mapping.alarm,warning=action==='disarm'?'':zoneWarning();
   const alpha=entity('alarm').attributes?.code_format==='text';
@@ -395,7 +404,7 @@ function keypad(action){
     <div class=pad>${['1','2','3','4','5','6','7','8','9','clear','0','back'].map(n=>`<button type=button onclick="digit('${n}')" ${n==='back'?'aria-label="Delete digit"':''}>${n==='clear'?'Clear':n==='back'?icon('backspace'):n}</button>`).join('')}</div>
     <p id=alarmError role=alert class=error></p>
     <button type=submit class="primary alarmAction" id=submitAlarm>${icon(action==='disarm'?'unlock':'lock')}Confirm ${label.toLowerCase()}</button>
-    <small>Home Assistant verifies your PIN. Studio Control never saves it.</small></form>`);
+    <small>Home Assistant verifies your PIN. Studio Control never saves it.</small></form>`,false,action==='disarm');
   pinAction={action,expected};
   const form=$('#alarmForm'),field=$('#alarmPin'),error=$('#alarmError'),button=$('#submitAlarm');
   form.onsubmit=async event=>{
@@ -672,7 +681,75 @@ function plot(){
     <div class="row muted">${localTime(history[0].t)}<span class=push>${localTime(history.at(-1).t)}</span></div>`;
 }
 function metering(){return powerPanel()}
+// This restriction is local to the wall display. Alarmo remains authoritative.
+let gateActive81=false, previousMode81=''
+function wallRestricted81(){
+ if(!wall)return false
+ if(document.hidden||!screenOn()||!studio)return true
+ const state=alarmState()
+ if(state==='armed_away')return true
+ if(state==='disarmed'||state.startsWith('armed_'))return false
+ if(state==='arming')return gateActive81
+ // On a fresh connection Alarmo may already be in an entry delay.
+ if(['pending','triggered','disarming'].includes(state))
+   return !(previousMode81.startsWith('armed_')&&previousMode81!=='armed_away')
+ return true
+}
+function wallSymbol81(state){
+ if(state==='disarmed')return 'unlock'
+ if(state.startsWith('armed_')||['pending','triggered','disarming'].includes(state))return 'lock'
+ return 'shield'
+}
+function wallAlarm81(){
+ const state=!document.hidden&&screenOn()?alarmState():'unavailable'
+ const urgent=['pending','triggered'].includes(state)
+ const waiting=!!alarmPending||state==='disarming'
+ const disarm=state!=='unavailable'&&canAlarm('disarm')&&!waiting
+ const caption=waiting?'Waiting for Alarmo…':disarm?'Tap to disarm':'Waiting for alarm status…'
+ return `<div class="wallAlarm81 ${urgent?'urgent81':''}">
+  <div class="wallStatus81"><div>SHOW HAUS <span class=gold>AV</span></div>
+   <h1 role=status>${esc(alarmNames[state]||'Alarm unavailable')}</h1></div>
+  <button class="lockFace81" aria-label="Disarm with Alarmo PIN" onclick="keypad('disarm')" ${disarm?'':'disabled'}>
+   ${icon(wallSymbol81(state))}
+  </button>
+  <div class="wallPrompt81"><b>${caption}</b>
+   ${disarm?'<small>Alarmo PIN required</small>':''}
+   <small id=gateCountdown81></small></div>
+ </div>`
+}
+function syncWall81(){
+ if(!document.body)return false
+ const locked=wallRestricted81()
+ const dashboard=$('#dashboard81'),gate=$('#gate81')
+ dashboard.hidden=dashboard.inert=locked
+ gate.hidden=!locked
+ if(locked!==gateActive81){
+   gateActive81=locked
+   page81=locked?'security':'home'
+   document.body.dataset.page=page81
+   inspect81=null;source81='total'
+   $('.toast').textContent=''
+   window.scrollTo(0,0)
+ }
+ if(!locked)return false
+ if(!connected){chart81=null;chartDue=0}
+ // A live snapshot must not dismiss an in-progress disarm keypad.
+ const validPin=pinAction?.action==='disarm'&&pinAction.expected===mapping.alarm&&screenOn()&&canAlarm('disarm')
+ if(dialog.open&&!validPin){
+   const pin=$('#alarmPin')
+   if(pin)pin.value=''
+   pinAction=null;dialog.close()
+ }
+ mappingSession=editor=pcStep=plugPrompt=null
+ setContent(gate,wallAlarm81())
+ count8()
+ return true
+}
+
 function render(){
+  const mode=alarmState()
+  if(!screenOn()||mode==='unavailable')previousMode81=''
+  else if(mode==='disarmed'||mode.startsWith('armed_'))previousMode81=mode
   if(!connected){history=[];activity=[];bridgeVersion=0;entities={}}
   if(plugPrompt&&!validPrompt(plugPrompt)){plugPrompt=null;dialog.close()}
   for(const [id,job] of plugPending)if(!validPrompt(job))plugPending.delete(id);
@@ -682,6 +759,7 @@ function render(){
     const field=$('#alarmPin');if(field)field.value='';
     dialog.close();pinAction=null;
   }
+  if(syncWall81())return;
   reports();drawActivity();
   $('.sim').textContent=connected?'Connected':'Offline';
   $('.sim').className='sim push'+(connected?' live':'');
@@ -725,7 +803,8 @@ function toggleCard(k){
  hiddenCards=hiddenCards.includes(k)?hiddenCards.filter(x=>x!==k):hiddenCards.concat(k);appearance();customise()
 }
 async function tablet(){
- wall=!wall;dialog.close();go81('home');appearance()
+ if(wallRestricted81())return
+ wall=!wall;dialog.close();go81('home');appearance();render()
  try{if(wall)await document.documentElement.requestFullscreen();else if(document.fullscreenElement)await document.exitFullscreen()}catch{if(wall)toast('Compact view active. Full screen requires browser permission.')}
 }
 function customise(){
@@ -746,7 +825,7 @@ function warning8(){
  return [studio.high?'High demand · last valid sample':'',quiet.length?'Check reports · '+quiet.join(', ')+' · quiet sensors can be normal':'',zoneWarning()&&alarmState()==='disarmed'?zoneWarning():'',entity('release')?.state==='on'?'Update available':''].filter(Boolean).join(' / ')
 }
 function count8(){
- const n=$('#count8');if(!n)return
+ const n=$(gateActive81?'#gateCountdown81':'#count8');if(!n)return
  const s=alarmState(),delay=s==='arming'?studio?.prefs.exit:s==='pending'?studio?.prefs.entry:0
  const left=Math.ceil(delay-(Date.now()-Date.parse(entity('alarm')?.last_changed))/1000)
  n.textContent=delay&&left>0?'Approx. '+(s==='arming'?'exit':'entry')+' · '+left+'s':''
@@ -760,9 +839,9 @@ function draw8(){
 }
 function need(k){if(!screenOn()||!available(k))throw Error('Map or check '+k)}
 async function runScene(i){
- if(sceneBusy||!screenOn()||pending.size||dialog.open)return
+ if(wallRestricted81()||sceneBusy||!screenOn()||pending.size||dialog.open)return
  const s=studio.prefs.scenes[i],base=JSON.stringify(mapping),socket=ws
- const check=()=>{if(dialog.open||!screenOn()||socket!==ws||JSON.stringify(mapping)!==base||document.hidden)throw Error('Session changed')}
+ const check=()=>{if(wallRestricted81()||dialog.open||!screenOn()||socket!==ws||JSON.stringify(mapping)!==base||document.hidden)throw Error('Session changed')}
  const wait=async ok=>{for(let n=0;n<32;n++){check();if(ok())return;await new Promise(r=>setTimeout(r,250))}throw Error('No state confirmation')}
  const send=async(slot,action,args={})=>{check();need(slot);await request('action',{slot,action,expected_entity:mapping[slot],...args})}
  try{
@@ -791,9 +870,9 @@ async function runScene(i){
 }
 function menu8(){
  if(!studio||!connected)return settings()
- modal('Studio Control · 8.1.0',`<input class=search81 placeholder="Find settings" aria-label="Find settings" oninput="filter81(this.value)"><div class=choices>${Object.entries({systems:'System sensors',alerts:'Tariff & alerts',scenes:'Edit scenes',names:'Names & icons'}).map(([k,n])=>`<button onclick="edit8('${k}')">${n}</button>`).join('')}<button onclick="mapDialog()">Map devices</button><button onclick="test81()">Test notification</button><button onclick="customise()">Display</button><button onclick="backups()">Backups</button><button onclick="journal()">Event log</button><button onclick="settings()">Sensor health</button></div>
+ modal('Studio Control · 8.1.1',`<input class=search81 placeholder="Find settings" aria-label="Find settings" oninput="filter81(this.value)"><div class=choices>${Object.entries({systems:'System sensors',alerts:'Tariff & alerts',scenes:'Edit scenes',names:'Names & icons'}).map(([k,n])=>`<button onclick="edit8('${k}')">${n}</button>`).join('')}<button onclick="mapDialog()">Map devices</button><button onclick="test81()">Test notification</button><button onclick="customise()">Display</button><button onclick="backups()">Backups</button><button onclick="journal()">Event log</button><button onclick="settings()">Sensor health</button></div>
  <p>${available('release')?entity('release').state==='on'?'Update available in Home Assistant':'No update reported':'Map the app update entity in System sensors.'}</p>
- <details><summary>Release notes · 8.1.0</summary>Wall layout, plug history, budgets, device health, PC controls and automatic VA and power factor. Install future releases from Home Assistant Settings → Updates after backing up.</details><details><summary>8.0.0 · Previous version</summary>Scenes, alarms, monitoring, tariff estimates and portable settings.</details>`)
+ <details><summary>Release notes · 8.1.1</summary>Wall mode now shows only the alarm while Away. Disarming restores the overview. Install future releases from Home Assistant Settings → Updates after backing up.</details><details><summary>8.0.0 · Previous version</summary>Scenes, alarms, monitoring, tariff estimates and portable settings.</details>`)
 }
 function journal(){
  modal('Event log',`<div class=scroll8>${[...studio.log.map(([t,v])=>[t*1000,v]),...studio.events.map(e=>[Date.parse(e.at),e.slot+' · '+e.state])].sort((a,b)=>b[0]-a[0]).map(([t,v])=>`<div class=report>${esc(v)}<small>${esc(new Date(t).toLocaleString('en-AU',{timeZone:'Australia/Brisbane'}))}</small></div>`).join('')||'No events'}</div>`)
@@ -835,12 +914,13 @@ function backups(){
  try{
  const f=e.target.files[0];if(!f||f.size>25000)throw Error('Choose a settings file under 25 KB')
  const x=JSON.parse(await f.text())
+ if(wallRestricted81()||!dialog.open||e.target!==$('#import8'))return
  if(!x.mapping||typeof x.mapping!=='object'||Array.isArray(x.mapping)||!Object.keys(x.mapping).length)throw Error('Missing mappings')
  const m={...Object.fromEntries(Object.keys(mapping).map(k=>[k,''])),...x.mapping}
  if(!confirm('Replace current settings? Check controls and mains plugs before importing.\n'+Object.entries(m).filter(([k,v])=>v).map(([k,v])=>k+' → '+v).join('\n')))return
  await save8(m,{...(x.prefs||studio.prefs),recover:false,stale:false,notify:''},{energy_period:x.energy_period||'individual',meter_revision:x.meter_revision})
- if(!dialog.open&&x.display){localStorage.setItem('studio8',JSON.stringify(x.display));stored();appearance()}
- }catch(e){$('#error8').textContent=e.message}
+ if(!wallRestricted81()&&!dialog.open&&x.display){localStorage.setItem('studio8',JSON.stringify(x.display));stored();appearance()}
+ }catch(e){const box=$('#error8');if(box)box.textContent=e.message}
  }
 }
 function export8(){
@@ -870,7 +950,7 @@ function link81(k){
  return ['on','home','connected','online','up','true','1'].includes(s)?'Online':['off','not_home','disconnected','offline','down','false','0'].includes(s)?'Offline':'Unknown'
 }
 function go81(k){
- if(!tabs81[k])return
+ if(wallRestricted81()||!tabs81[k])return
  page81=k;inspect81=null
  if(k==='network')source81='download'
  else if(k==='meter')source81='ac'
@@ -880,7 +960,7 @@ function go81(k){
  draw81();window.scrollTo(0,0);loadGraph81()
 }
 async function loadGraph81(){
- if(document.hidden||!screenOn()||!['network','cost','meter'].includes(page81)||chartLoading||Date.now()<chartDue)return
+ if(wallRestricted81()||document.hidden||!screenOn()||!['network','cost','meter'].includes(page81)||chartLoading||Date.now()<chartDue)return
  chartLoading=true
  try{
  const s=ws,r=await request('charts')
@@ -1046,7 +1126,7 @@ async function prepare81(op){
  if(!confirm('Request '+op+' for Studio PC? Save your work before continuing.'))return
  try{
  const r=await request('pcPrepare',{operation:op,expected})
- if(ws!==session||document.hidden||dialog.open)return
+ if(wallRestricted81()||ws!==session||document.hidden||dialog.open)return
  pcStep={session,expected,operation:op,challenge:r.challenge}
  modal('Confirm PC '+op,`<p>Unsaved work may be lost. Enter <b>${op.toUpperCase()}</b> within 30 seconds.</p><small>${esc(expected)}</small><input id=confirm81 autocomplete=off aria-label="Confirmation word"><button class=cut onclick="execute81()">Confirm ${op}</button><button onclick="dialog.close()">Cancel</button>`)
  }catch(e){toast(e.message)}
@@ -1072,7 +1152,7 @@ function overview81(){
  return `<div class=overview81>
  ${tile('climate','snow','Climate',`<div class=clim81><div class="dial81 ${acOn()?'active81':''}"><b>${temp}</b><small>Room</small></div><div><b>${acOn()?'Cooling':available('ac')?'Off':'Check unit'}</b><small>Outside ${outsideTemp()}</small></div></div>
  <div class=steps81><button aria-label="Lower temperature" onclick="stepTemp(-1)" ${set?'':'disabled'}>−</button><b>${spec?fmt81(spec.t)+'°':'—'}</b><button aria-label="Raise temperature" onclick="stepTemp(1)" ${set?'':'disabled'}>+</button><button aria-label="Aircon power" onclick="acToggle()" aria-pressed="${acOn()}" ${available('ac')&&!busy?'':'disabled'}>${icon('power')}</button></div>`)}
- ${tile('security','shield','Security',`<button class="guard81 ${state==='triggered'||state==='unavailable'?'bad81':''}" onclick="go81('security')"><b>${esc(message)}</b><small>${esc(zoneWarning()||'All mapped zones clear')}</small></button><div class=zones81>${zones.map(k=>`<span>${icon(k==='motion'?'motion':'door')}${esc(zoneState(k,entity(k)?.state))}</span>`).join('')}</div>`)}
+ ${tile('security','shield','Security',`<button class="guard81 ${state==='triggered'||state==='unavailable'?'bad81':''}" onclick="go81('security')">${wall?icon(wallSymbol81(state)):''}<b>${esc(message)}</b><small>${esc(zoneWarning()||'All mapped zones clear')}</small></button><div class=zones81>${zones.map(k=>`<span>${icon(k==='motion'?'motion':'door')}${esc(zoneState(k,entity(k)?.state))}</span>`).join('')}</div>`)}
  ${tile('systems','pc','Studio',`<div class=quick81>${switcher('Mood lights','bulb',light,'toggleLight()',light&&!lightPending&&!sceneBusy)}${switcher('Desk audio','audio',audio,"promptPlug('audio')",audio&&!sceneBusy)}</div>`)}
  ${tile('meter','bolt','Live power',`<button class=read81 onclick="go81('meter')"><strong>${watts(m.power)}</strong><small>${m.power===null?'Check main meters':p.rate?money81(charge.hourly)+' / hour':'Current demand'}</small></button>`)}
  ${tile('cost','chart','Today',`<button class=read81 onclick="go81('cost')"><strong>${money81(charge.today)}</strong><small>${fmt81(m.daily,2)} kWh · usage</small>
@@ -1081,7 +1161,7 @@ function overview81(){
  </div>`
 }
 function draw81(){
- if(!document.body)return
+ if(!document.body||syncWall81())return
  setContent($('#nav81'),nav81())
  const target=$('#view81'),info=$('#extra81')
  const ok=studio&&connected
@@ -1108,5 +1188,5 @@ function filter81(q){
  const terms={'System sensors':'unifi network temperature pc wake shutdown update dell battery','Tariff & alerts':'tapo price energy budget voltage recovery notification fresh refresh','Map devices':'lights aircon sensors power meters alarm','Display':'wall ipad theme full screen'}
  dialog.querySelectorAll('.choices button').forEach(x=>x.hidden=!(x.textContent+' '+(terms[x.textContent]||'')).toLowerCase().includes(q.trim().toLowerCase()))
 }
-render();init8();
+init8();render();
 startIngress();

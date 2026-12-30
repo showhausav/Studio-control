@@ -484,9 +484,37 @@ body[data-page=home] .overview81 .tile81{min-width:0}
 }
 .probe81{gap:6px;flex-wrap:wrap}.probe81 strong{margin-right:auto}.probe81 small{text-align:center;min-width:52px}
 .probe81 .jump81{width:44px;min-height:44px;font-size:1.4rem;padding:0;border-radius:50%}
+
+/* The Alarmo dialog is outside the dashboard so it remains usable in Away. */
+body.wall[data-page=security]{padding-bottom:0}
+body.wall .guard81{width:100%;align-items:center;text-align:center;gap:4px}
+body.wall .guard81>svg{width:clamp(32px,4.6vmin,50px);height:auto;aspect-ratio:1;color:var(--g);stroke-width:1.6}
+body.wall .guard81 b{font-size:clamp(1.45rem,2.6vw,2.6rem)}
+body.wall .guard81 small{font-size:.83rem}
+body.wall #security .alarmHero{flex-direction:column;text-align:center;padding-block:20px 14px;gap:17px}
+body.wall #security .badge{margin-inline:auto}
+body.wall #security .badge svg{color:var(--g)}
+body.wall #security .danger .badge svg{color:var(--error)}
+#gate81{--face:var(--g);min-height:100vh;min-height:100dvh;display:grid;background:radial-gradient(circle at center,var(--goldwash),transparent 54%),var(--bg)}
+.wallAlarm81{display:grid;grid-template-rows:1fr auto 1fr;place-items:center;text-align:center;gap:clamp(24px,5vmin,54px);padding:max(14px,env(safe-area-inset-top),env(safe-area-inset-bottom)) 16px}
+.wallAlarm81.urgent81{--face:var(--error)}
+.wallStatus81{align-self:end;display:grid;gap:clamp(12px,2.5vmin,26px)}
+.wallStatus81>div{letter-spacing:.18em;font-size:.86rem;font-weight:750}
+.wallStatus81 h1{font-size:clamp(2rem,6vmin,4.8rem);letter-spacing:-.046em;line-height:1.08;font-weight:570}
+#gate81 .lockFace81{width:clamp(90px,27vmin,272px);aspect-ratio:1;border-radius:50%;padding:0;color:var(--face);background:linear-gradient(155deg,var(--goldwash),transparent),var(--panel);border:2px solid currentColor;outline:1px solid var(--line);outline-offset:10px;box-shadow:0 0 70px var(--goldwash),inset 0 1px 0 #ffffff15;transition:transform .16s,box-shadow .2s}
+#gate81 .lockFace81 svg{width:44%;height:44%;stroke-width:1.45}
+#gate81 .lockFace81:active:enabled{transform:scale(.95);box-shadow:0 0 86px var(--goldwash)}
+#gate81 .lockFace81:focus-visible{outline:3px solid currentColor}
+.wallPrompt81{align-self:start;display:grid;gap:6px}
+.wallPrompt81 b{color:var(--face);font-weight:580;font-size:clamp(1.22rem,3vmin,2rem)}
+.wallPrompt81 small{font-size:1rem}
+#gateCountdown81:empty{display:none}
+#gate81:not([hidden])~.toast{bottom:calc(14px + env(safe-area-inset-bottom))}
+@media(max-height:480px){.wallAlarm81{gap:16px}.wallStatus81 h1{font-size:1.7rem}.wallStatus81>div{display:none}}
 </style>
 </head>
 <body data-page="home">
+<div id=dashboard81 hidden inert>
 <header><div><div class=brand><i></i>SHOW HAUS <span class=gold>AV</span></div><small id=date></small><button class="sim push" onclick="settings()">Offline</button><time></time><button class=plain aria-label="Display and wall mode" onclick="customise()"><svg viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2"><rect x="2" y="4" width="20" height="15" rx="3"/><path d="M9 22h6"/></svg></button><button class=plain aria-label="Settings" onclick="menu8()" id=historyBtn></button></div></header>
 <div id=nav81 role=navigation aria-label="Studio controls"></div>
 <main>
@@ -496,6 +524,8 @@ body[data-page=home] .overview81 .tile81{min-width:0}
   <div id=scenes8></div><div id=view81></div>
   <div id=detail81><div class=grid></div><div id=extra81 class=stack81></div></div>
 </main>
+</div>
+<div id=gate81 role=main aria-label="Studio alarm" hidden></div>
 <dialog aria-labelledby="modalHeading"></dialog><div class=toast role=status></div>
-<script src="app.js?v=8.1.0"></script>
+<script src="app.js?v=8.1.1"></script>
 </body></html>

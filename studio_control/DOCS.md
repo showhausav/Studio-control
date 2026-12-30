@@ -98,3 +98,9 @@ The sampled chart starts on installation. It uses Brisbane calendar periods, 15-
 Map optional UniFi status, rate and diagnostic sensors, door and motion battery percentages, Dell and PC telemetry in Settings. Use actual traffic rates for WAN history. Port link speed is capacity. Outage and PC timelines begin with observed status. Set up notification delivery and test it before relying on alerts. Tapo recovery is opt-in. A reload can briefly interrupt other entities on the same integration entry. Keep recovery off until you have verified the power sensor and Alarmo mapping.
 
 Use separate Home Assistant button entities for Wake, Restart and Shutdown. Only map verified OS-level actions for the latter two. Anyone with panel access may be able to use these commands. An online PC, matching mapping and typed confirmation within 30 seconds are required for restart or shutdown. Save work first. Leave unmapped to omit remote power commands.
+
+## Away on the wall panel
+
+Map Alarmo and verify your disarm PIN before enabling wall mode. In version 8.1.1, Armed Away takes over the wall display from any tab. Tap the centred lock and enter your Alarmo PIN. The overview returns automatically when Alarmo reports Disarmed, including when you disarm from another device. Arm Home keeps the normal controls.
+
+During an outage the wall display waits for a fresh alarm status. If the mapping needs attention, use a regular dashboard on another device to check the alarm entity. Wall mode restricts the Studio Control interface on this display only. Home Assistant permissions, navigation outside Studio Control and iPad access are separate.

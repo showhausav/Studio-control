@@ -12,6 +12,7 @@ jobs:
       - run: node tests/panel.cjs
       - run: node tests/v8.cjs
       - run: node tests/full.cjs
+      - run: node tests/wall.cjs
       - run: node tests/meters.cjs
       - run: docker build -t studio-check ./studio_control
       - run: docker run --rm --network none -v "$PWD:/source:ro" studio-check python /source/tests/dell.py
