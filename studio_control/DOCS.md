@@ -67,7 +67,7 @@ In Home Assistant, open Settings → Devices & services → Add integration. Ena
 
 Use the Home Assistant Companion app with your remote HTTPS URL. On iPhone hold the Home Assistant app icon and choose Require Face ID if available. Use the Shortcuts Open Page action for the new app. Launch it with the phone locked and verify authentication. A Safari shortcut has a separate session. Face ID applies to the companion app on that phone only.
 
-Under Tariff & alerts set entry and exit seconds to match Alarmo. Leave zero if delays vary by mode. Countdown times use state changes and the phone clock and are approximate. The panel displays Alarmo open sensors where supplied or warns about mapped contacts. Alarmo decides whether arming is permitted. Activity contains up to 250 recent observed changes on disk and shows 50 in Event log. It cannot reconstruct events missed while disconnected.
+The countdown uses Alarmo’s reported delay and the time of the state transition. Under Tariff & alerts you can set entry and exit seconds as fallbacks. Match the Alarmo timers or leave zero if delays vary. The displayed time is approximate. The panel displays Alarmo open sensors where supplied or warns about mapped contacts. Alarmo decides whether arming is permitted. Activity contains up to 250 recent observed changes on disk and shows 50 in Event log. It cannot reconstruct events missed while disconnected.
 
 Find the iPhone's notify.mobile_app_… action under Home Assistant Developer Tools → Actions. Enter that action name under Tariff & alerts. Enable notifications and Critical Alerts in iOS. Test delivery under supervision. Alarm triggers request critical sound, demand warnings use standard push. Delivery depends on connectivity, the companion notification service, the bridge and iOS permissions. Keep independent Alarmo notifications and siren rules active.
 
@@ -99,8 +99,21 @@ Map optional UniFi status, rate and diagnostic sensors, door and motion battery 
 
 Use separate Home Assistant button entities for Wake, Restart and Shutdown. Only map verified OS-level actions for the latter two. Anyone with panel access may be able to use these commands. An online PC, matching mapping and typed confirmation within 30 seconds are required for restart or shutdown. Save work first. Leave unmapped to omit remote power commands.
 
-## Away on the wall panel
+## Alarm on the wall panel
 
-Map Alarmo and verify your disarm PIN before enabling wall mode. In version 8.1.1, Armed Away takes over the wall display from any tab. Tap the centred lock and enter your Alarmo PIN. The overview returns automatically when Alarmo reports Disarmed, including when you disarm from another device. Arm Home keeps the normal controls.
+Map Alarmo and verify your disarm PIN before enabling wall mode. Armed Home and Armed Away take over the wall from any tab. Tap the lock and enter your Alarmo PIN. Home adds a single Mood lights switch, using your existing Lighting mapping. Check the plug assignment before arming. In Away, the switch disappears.
+
+The full-screen timer appears when Alarmo reports Arming or Pending. Tap the numbers to open the disarm PIN pad. If you see dashes, check the delay settings above. At zero the display waits for confirmation from Alarmo. The overview returns automatically on Disarmed, including when you disarm on another device.
 
 During an outage the wall display waits for a fresh alarm status. If the mapping needs attention, use a regular dashboard on another device to check the alarm entity. Wall mode restricts the Studio Control interface on this display only. Home Assistant permissions, navigation outside Studio Control and iPad access are separate.
+
+## iPad brightness
+
+1. On the wall iPad, open the Home Assistant Companion app. Under Settings → Companion app → Kiosk mode turn on Enabled and Accept kiosk remote commands. Leave the app in the foreground with the Studio Control panel open. Keep screen on is optional.
+2. While disarmed, tap the monitor icon in Studio Control and choose iPad brightness. Pick the wall iPad’s own notify.mobile_app action. Leave Off on other devices.
+3. Set the disarmed percentage (default 70%). Optionally select this iPad’s kiosk brightness sensor to restore the previous reading instead. The fixed percentage acts as a fallback.
+4. Tap Save on this display and enable Studio Control wall mode. When Alarmo reports Armed Home or Armed Away the panel requests 10% brightness. On Disarmed it sends the restore command.
+
+The choice is local to this display and excluded from portable settings. It is independent of the iPhone alert target. Mobile command delivery depends on connectivity and the app being in the foreground. If brightness stays unchanged, check the selected notification target, kiosk settings and competing screensaver or brightness automations.
+
+[Home Assistant iOS Kiosk mode](https://companion.home-assistant.io/docs/integrations/ios-kiosk-mode/)

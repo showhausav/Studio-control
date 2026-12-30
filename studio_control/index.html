@@ -508,9 +508,49 @@ body.wall #security .danger .badge svg{color:var(--error)}
 .wallPrompt81{align-self:start;display:grid;gap:6px}
 .wallPrompt81 b{color:var(--face);font-weight:580;font-size:clamp(1.22rem,3vmin,2rem)}
 .wallPrompt81 small{font-size:1rem}
-#gateCountdown81:empty{display:none}
+
 #gate81:not([hidden])~.toast{bottom:calc(14px + env(safe-area-inset-bottom))}
 @media(max-height:480px){.wallAlarm81{gap:16px}.wallStatus81 h1{font-size:1.7rem}.wallStatus81>div{display:none}}
+
+/* Keep the clock and padlock centred, with one independent Home-only switch. */
+#gate81 .clockFace812{
+ display:grid;place-items:center;padding:0;width:min(94vw,1100px);min-height:0;
+ background:transparent;color:var(--face);border:0;line-height:1;letter-spacing:-.06em;
+ font-size:clamp(68px,min(27vw,35vh),320px);font-size:clamp(68px,min(27vw,35dvh),320px);
+ font-weight:520;font-variant-numeric:tabular-nums;white-space:nowrap;
+}
+#gate81 .clockFace812:focus-visible{outline-offset:6px}
+#gate81 .clockFace812:active{transform:scale(.99)}
+#gate81 .clockFace812:disabled{opacity:1}
+#gate81 .timed812{gap:clamp(14px,3.5vmin,42px);padding-inline:0}
+#gate81 .timed812 .wallStatus81 h1{font-size:clamp(1.65rem,5.2vmin,4.5rem)}
+#pinCountdown812{font-size:clamp(1.4rem,5vmin,2.5rem);font-weight:600;text-align:center;letter-spacing:-.03em;color:var(--g)}
+#pinCountdown812:empty{display:none}
+.wallPrompt81{justify-items:center}
+#gate81 .mood812{
+ display:flex;align-items:center;justify-content:center;gap:12px;margin-top:clamp(8px,3vh,35px);
+ min-height:64px;border-radius:20px;padding:10px 18px;background:var(--panel);color:inherit;
+ border:1px solid var(--line);font-size:1.04rem;max-width:94vw;letter-spacing:-.015em
+}
+#gate81 .mood812 svg{width:23px;height:23px}
+#gate81 .mood812 small{min-width:28px;font-size:.9rem}
+#gate81 .mood812 i{display:block;padding:4px;width:56px;height:32px;border-radius:20px;background:var(--m);flex:none}
+#gate81 .mood812 i:after{display:block;content:"";background:white;width:24px;height:24px;border-radius:50%;box-shadow:0 1px 4px #0003}
+#gate81 .mood812[aria-checked=true] i{background:#f5c762}
+#gate81 .mood812[aria-checked=true] i:after{transform:translateX(24px);background:#211a0e}
+#gate81 .mood812[aria-checked=true] svg{color:var(--g)}
+#gate81 .mood812:enabled:hover{border-color:var(--g)}
+@media(prefers-reduced-motion:no-preference){#gate81 .mood812 i:after{transition:transform .16s ease}}
+@media(max-width:460px),(max-height:510px){
+ #gate81 .mood812{min-height:48px;margin-top:3px;gap:8px;font-size:.95rem;padding:6px 10px}
+ #gate81 .mood812 svg{display:none}
+}
+@media(max-height:580px){
+ #gate81 .wallAlarm81{gap:18px}
+ #gate81 .lockFace81{width:clamp(70px,21vh,128px)}
+ #gate81 .wallPrompt81{gap:3px}
+ #gate81 .wallPrompt81 small{font-size:.8rem}
+}
 </style>
 </head>
 <body data-page="home">
@@ -527,5 +567,5 @@ body.wall #security .danger .badge svg{color:var(--error)}
 </div>
 <div id=gate81 role=main aria-label="Studio alarm" hidden></div>
 <dialog aria-labelledby="modalHeading"></dialog><div class=toast role=status></div>
-<script src="app.js?v=8.1.1"></script>
+<script src="app.js?v=8.1.2"></script>
 </body></html>

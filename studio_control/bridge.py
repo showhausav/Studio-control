@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 import secrets, history81
-import asyncio, json, os, time, math
+import asyncio, json, os, time, math, re
 from pathlib import Path
 from datetime import datetime
 from aiohttp import web, ClientSession, ClientTimeout, WSMsgType
@@ -33,6 +33,8 @@ SLOTS['lights']=('switch',)
 SLOTS['outside']=('weather','sensor')
 SLOTS.update(monitor.SENSORS)
 SECURITY=('alarm','entry','door','motion')
+MOBILE_TARGET=re.compile(r'mobile_app_[a-z0-9_]{1,100}')
+WALL_REQUESTS=('kioskTargets','kioskBrightness','wallLight')
 
 def meter_matches(e,kind):
     a=e['attributes']
@@ -54,6 +56,8 @@ class Bridge:
         self.last_event=None
         self.last_reply=None
         self.last_plug={}
+        self.kiosk_lock=asyncio.Lock()
+        self.kiosk_levels={}
     def reduce(self,e):
         eid=e.get('entity_id','');domain=eid.split('.')[0]
         if domain not in {'alarm_control_panel','binary_sensor','sensor','switch','climate','weather','device_tracker','button','update'}:return None
@@ -65,11 +69,15 @@ class Bridge:
         if domain=='alarm_control_panel':
             opened=e.get('attributes',{}).get('open_sensors')
             if isinstance(opened,(list,dict)):result['attributes']['open_sensors']=[v for v in opened if isinstance(v,str)][:32]
+            for attr in ('delay','arm_mode','next_state'):
+                value=e.get('attributes',{}).get(attr)
+                if isinstance(value,str):result['attributes'][attr]=value[:100]
+                elif type(value) in (int,float) and math.isfinite(value):result['attributes'][attr]=value
         if domain=='weather':
             result['attributes']={k:v for k,v in result['attributes'].items() if k in ('friendly_name','temperature','temperature_unit')}
         return result
     def snapshot(self):
-        return {'type':'snapshot','bridge_version':VERSION,'studio':self.monitor.view(),'event_at':self.last_event,'reply_at':self.last_reply,'online':self.online,
+        return {'type':'snapshot','bridge_version':VERSION,'server_time':time.time(),'studio':self.monitor.view(),'event_at':self.last_event,'reply_at':self.last_reply,'online':self.online,
                 'entities':self.states if self.online else {},'mapping':self.c.get('mapping',{}),
                 'energy_period':self.c.get('energy_period','individual'),
                 'meter_revision':self.c.get('meter_revision',5),
@@ -166,7 +174,12 @@ class Bridge:
                         except asyncio.TimeoutError:continue
                         if msg.type!=WSMsgType.TEXT:break
                         data=msg.json()
-                        if data.get('type')=='event':self.apply(data)
+                        if data.get('type')=='event':
+                            self.apply(data)
+                            # Do not wait for the next dashboard heartbeat to start an entry or exit clock.
+                            changed=data.get('event',{}).get('data',{}).get('entity_id')
+                            if changed and changed==self.c.get('mapping',{}).get('alarm'):
+                                await self.broadcast()
                         elif data.get('type') in ('result','pong') and data.get('id')==ping_id:
                             if data['type']=='result':
                                 if not data.get('success'):raise RuntimeError('Refresh failed')
@@ -269,7 +282,47 @@ class Bridge:
         async with self.http.post(f'{HA}/api/services/{domain}/{service}',json=payload,headers={'Authorization':'Bearer '+os.environ['SUPERVISOR_TOKEN']},timeout=ClientTimeout(total=8)) as r:
             if r.status>=400:raise ValueError(f'Home Assistant rejected the request ({r.status})')
             await r.read()
+    def check_wall_alarm(self,expected,mode):
+        alarm=self.c.get('mapping',{}).get('alarm')
+        if (not self.online or not alarm or not alarm.startswith('alarm_control_panel.')
+                or expected!=alarm or self.states.get(alarm,{}).get('state')!=mode):
+            raise ValueError('Wall panel alarm changed or unavailable')
+    async def wall_request(self,m):
+        if not self.online:raise ValueError('Home Assistant offline')
+        if m['type']=='kioskTargets':
+            headers={'Authorization':'Bearer '+os.environ['SUPERVISOR_TOKEN']}
+            async with self.http.get(f'{HA}/api/services',headers=headers,timeout=ClientTimeout(total=8)) as r:
+                if r.status!=200:raise ValueError('Cannot list Home Assistant mobile devices')
+                domains=await r.json()
+            return {'targets':sorted({name for d in domains if d.get('domain')=='notify'
+                for name in d.get('services',{}) if isinstance(name,str) and MOBILE_TARGET.fullmatch(name)})}
+        if m['type']=='wallLight':
+            self.check_wall_alarm(m.get('expected_alarm'),'armed_home')
+            lamp=self.c.get('mapping',{}).get('lights')
+            state=self.states.get(lamp,{}).get('state')
+            if (not lamp or not lamp.startswith('switch.') or m.get('expected_entity')!=lamp
+                    or state not in ('on','off') or m.get('expected_state')!=state
+                    or m.get('action') not in ('on','off') or m['action']==state):
+                raise ValueError('Check the Mood Lights mapping and switch state')
+            await self.action({'slot':'lights','action':m['action'],'expected_entity':lamp})
+            return {}
+        target=m.get('target');mode=m.get('mode');normal=m.get('normal')
+        if (m['type']!='kioskBrightness' or not isinstance(target,str) or not MOBILE_TARGET.fullmatch(target)
+                or type(normal) is not int or not 2<=normal<=100
+                or mode not in ('armed_home','armed_away','disarmed')):
+            raise ValueError('Check the iPad notification target and brightness')
+        level=normal if mode=='disarmed' else 10
+        # Serialize changes, then re-check Alarmo in case the mode changed while waiting.
+        async with self.kiosk_lock:
+            self.check_wall_alarm(m.get('expected_entity'),mode)
+            now=time.monotonic()
+            self.kiosk_levels={k:v for k,v in self.kiosk_levels.items() if now-v[1]<3}
+            if self.kiosk_levels.get(target,(None,))[0]!=level:
+                await self.service('notify',target,{'message':'kiosk_set_brightness','data':{'level':level}})
+                self.kiosk_levels[target]=(level,time.monotonic())
+        return {'level':level}
     async def extra(self,ws,m):
+        if m['type'] in WALL_REQUESTS:return await self.wall_request(m)
         h=self.monitor;now=time.time()
         if m['type']=='charts':return {'charts':h.history.view(now)}
         if m['type']=='notifyTest':
@@ -299,6 +352,16 @@ class Bridge:
         return {}
     async def handle(self,request):
         ws=web.WebSocketResponse(heartbeat=15,max_msg_size=32768);await ws.prepare(request)
+        # Slow mobile notification delivery must never queue a PIN behind it.
+        wall_tasks=set()
+        async def wall_result(m):
+            result={'type':'result','id':m.get('id'),'ok':False}
+            try:result.update(await self.extra(ws,m),ok=True)
+            except ValueError as e:result['error']=str(e)[:200]
+            except Exception:result['error']='Wall display request failed'
+            if not ws.closed:
+                try:await ws.send_json(result)
+                except ConnectionError:pass
         try:
             self.clients.add(ws);await ws.send_json(self.snapshot())
             async for msg in ws:
@@ -309,6 +372,12 @@ class Bridge:
                     if not isinstance(m,dict):raise ValueError('Invalid message')
                     if not self.online:raise ValueError('Home Assistant offline')
                     extra={}
+                    if m.get('type') in WALL_REQUESTS:
+                        if len(wall_tasks)>=4:raise ValueError('Wait for the wall display to respond')
+                        task=asyncio.create_task(wall_result(m))
+                        wall_tasks.add(task)
+                        task.add_done_callback(wall_tasks.discard)
+                        continue
                     if m.get('type') in ('pcPrepare','pcConfirm','notifyTest','charts'):
                         extra=await self.extra(ws,m)
                     elif m.get('type')=='mapping':
@@ -328,7 +397,11 @@ class Bridge:
                 except ValueError as e:await ws.send_json({'type':'result','id':m.get('id') if isinstance(m,dict) else None,'ok':False,'error':str(e)[:200]})
                 except Exception:await ws.send_json({'type':'result','id':m.get('id') if isinstance(m,dict) else None,'ok':False,'error':'Request could not be completed; verify actual device state'})
         except Exception:pass
-        finally:self.monitor.challenge.pop(ws,None);self.clients.discard(ws);await ws.close()
+        finally:
+            self.monitor.challenge.pop(ws,None);self.clients.discard(ws)
+            for task in wall_tasks:task.cancel()
+            await asyncio.gather(*wall_tasks,return_exceptions=True)
+            await ws.close()
         return ws
     async def lifecycle(self,app):
         self.http=ClientSession(timeout=ClientTimeout(total=10));tasks=[asyncio.create_task(self.sync()),asyncio.create_task(self.heartbeat()),asyncio.create_task(self.monitor.run())]

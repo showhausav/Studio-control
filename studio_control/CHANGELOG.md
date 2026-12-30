@@ -1,3 +1,10 @@
+# 8.1.2
+
+* Armed Home now locks the wall panel with a single Mood lights switch. Armed Away keeps only the alarm controls.
+* Show large full-screen exit and entry countdowns and keep the time visible during PIN entry.
+* Add per-display iPad dimming to 10% when armed. Choose the iPad under Display → iPad brightness. Requires the iOS Companion app in Kiosk mode.
+* Keep existing mappings, notification settings and normal dashboard controls.
+
 # 8.1.1
 
 * Show only the alarm and PIN disarm control on a wall display when Alarmo reports Armed Away. Restore the overview on confirmed disarm.

@@ -74,7 +74,7 @@ function modal(title,body,large=false,disarm=false){
 function failPending(){for(const item of pending.values()){clearTimeout(item.timer);item.reject(Error('Connection lost. Check the device.'))}pending.clear()}
 function updateStatus(text){status=text;render()}
 function settings(){
-  modal('Sensor health','<small>Home Assistant on Dell · Studio Control 8.1.1</small><div id=reports></div><div class=panelActions><button onclick="dialog.close();connect()">Reconnect</button><button class=primary onclick="mapDialog()" '+(connected?'':'disabled')+'>Map devices</button></div>',true)
+  modal('Sensor health','<small>Home Assistant on Dell · Studio Control 8.1.2</small><div id=reports></div><div class=panelActions><button onclick="dialog.close();connect()">Reconnect</button><button class=primary onclick="mapDialog()" '+(connected?'':'disabled')+'>Map devices</button></div>',true)
   reports()
 }
 function age(t){
@@ -120,6 +120,7 @@ function connect(){
     if(m.type==='snapshot'){
       clearTimeout(timer)
       connected=!!m.online;last=Date.now();bridgeVersion=m.bridge_version
+      clockDelta812=Number.isFinite(m.server_time)?m.server_time*1000-last:0
       coreReply=m.reply_at*1000;eventAt=m.event_at*1000
       studio=m.studio||null;entities=m.entities||{};mapping=m.mapping||{};activity=m.activity||[]
       energyPeriod=m.energy_period;meterRevision=m.meter_revision
@@ -148,8 +149,7 @@ function startIngress(){
   setInterval(()=>{if(ws&&last&&Date.now()-last>25000&&connected){connected=false;updateStatus('Data stale · controls disabled');ws.close()}},3000)
 }
 function request(type,data={}){
- if(wallRestricted81()&&!(!document.hidden&&type==='action'&&data.slot==='alarm'&&data.action==='disarm'&&
-    data.expected_entity===mapping.alarm&&canAlarm('disarm')))return Promise.reject(Error('Wall panel locked'))
+ if(wallRestricted81()&&!allowedWall812(type,data))return Promise.reject(Error('Wall panel locked'))
  return new Promise((resolve,reject)=>{if(!screenOn()||ws?.readyState!==1)return reject(Error('Home Assistant offline'));const id=++seq,timer=setTimeout(()=>{pending.delete(id);reject(Error('Request timed out; check actual device state.'))},12000);pending.set(id,{resolve,reject,timer});ws.send(JSON.stringify({id,type,...data}))})}
 function friendly(e){return String(e?.attributes?.friendly_name||e?.entity_id||'Unknown entity')}
 
@@ -400,12 +400,13 @@ function keypad(action){
   const alpha=entity('alarm').attributes?.code_format==='text';
   modal(label,`<form id=alarmForm class=fields autocomplete=off>
     ${warning?`<p class=upgradeNotice>${esc(warning)}</p>`:''}
+    ${wall&&action==='disarm'?'<div id=pinCountdown812 role=timer aria-live=off></div>':''}
     <label>Alarmo PIN<input type=password id=alarmPin inputmode="${alpha?'text':'numeric'}" autocomplete=off autocapitalize=none spellcheck=false maxlength=32 required></label>
     <div class=pad>${['1','2','3','4','5','6','7','8','9','clear','0','back'].map(n=>`<button type=button onclick="digit('${n}')" ${n==='back'?'aria-label="Delete digit"':''}>${n==='clear'?'Clear':n==='back'?icon('backspace'):n}</button>`).join('')}</div>
     <p id=alarmError role=alert class=error></p>
     <button type=submit class="primary alarmAction" id=submitAlarm>${icon(action==='disarm'?'unlock':'lock')}Confirm ${label.toLowerCase()}</button>
     <small>Home Assistant verifies your PIN. Studio Control never saves it.</small></form>`,false,action==='disarm');
-  pinAction={action,expected};
+  pinAction={action,expected};if(wall)count8();
   const form=$('#alarmForm'),field=$('#alarmPin'),error=$('#alarmError'),button=$('#submitAlarm');
   form.onsubmit=async event=>{
     event.preventDefault();
@@ -447,11 +448,14 @@ function lightState(){
 }
 async function toggleLight(){
   const state=lightState();
-  if(sceneBusy||!screenOn()||!state||lightPending)return;
+  const gated=wallRestricted81()
+  if(sceneBusy||!screenOn()||!state||lightPending||(gated&&alarmState()!=='armed_home'))return;
   const job={expected:mapping.lights,state};
   lightPending=job;render();
   try{
-    await request('action',{slot:'lights',expected_entity:job.expected,action:state==='on'?'off':'on'});
+    const change={expected_entity:job.expected,action:state==='on'?'off':'on'}
+    if(gated)await request('wallLight',{...change,expected_alarm:mapping.alarm,expected_state:state})
+    else await request('action',{...change,slot:'lights'});
     setTimeout(()=>{
       if(lightPending!==job)return;
       lightPending=null;render();toast('No change confirmed. Check the lighting plug.');
@@ -681,45 +685,63 @@ function plot(){
     <div class="row muted">${localTime(history[0].t)}<span class=push>${localTime(history.at(-1).t)}</span></div>`;
 }
 function metering(){return powerPanel()}
-// This restriction is local to the wall display. Alarmo remains authoritative.
-let gateActive81=false, previousMode81=''
+// Only the wall display is gated. The bridge checks the Home light and Alarmo again.
+let gateActive81=false, clockDelta812=0
+const armed812=state=>state==='armed_home'||state==='armed_away'
 function wallRestricted81(){
  if(!wall)return false
  if(document.hidden||!screenOn()||!studio)return true
  const state=alarmState()
- if(state==='armed_away')return true
- if(state==='disarmed'||state.startsWith('armed_'))return false
- if(state==='arming')return gateActive81
- // On a fresh connection Alarmo may already be in an entry delay.
- if(['pending','triggered','disarming'].includes(state))
-   return !(previousMode81.startsWith('armed_')&&previousMode81!=='armed_away')
- return true
+ if(armed812(state))return true
+ return !(state==='disarmed'||state.startsWith('armed_'))
+}
+function allowedWall812(type,data){
+ if(document.hidden||!screenOn()||!studio)return false
+ const mode=alarmState()
+ if(type==='action')return data.slot==='alarm'&&data.action==='disarm'&&data.expected_entity===mapping.alarm&&canAlarm('disarm')
+ if(type==='wallLight')return mode==='armed_home'&&data.expected_alarm===mapping.alarm&&
+   data.expected_entity===mapping.lights&&data.expected_state===lightState()&&!!lightState()&&
+   data.action===(lightState()==='on'?'off':'on')
+ if(type==='kioskBrightness')return armed812(mode)&&data.mode===mode&&data.expected_entity===mapping.alarm&&
+   !!kiosk812.target&&data.target===kiosk812.target
+ return false
 }
 function wallSymbol81(state){
  if(state==='disarmed')return 'unlock'
  if(state.startsWith('armed_')||['pending','triggered','disarming'].includes(state))return 'lock'
  return 'shield'
 }
+function mood812(){
+ const state=lightState(),on=state==='on'
+ const label=!state?'Unavailable':lightPending?'Waiting…':on?'On':'Off'
+ return `<button class="mood812" role=switch aria-label="Mood lights" aria-checked="${on}" onclick="toggleLight()" ${state&&!lightPending&&!sceneBusy?'':'disabled'}>
+  ${icon('bulb')}<span>Mood lights</span><small>${label}</small><i aria-hidden=true></i>
+ </button>`
+}
 function wallAlarm81(){
  const state=!document.hidden&&screenOn()?alarmState():'unavailable'
  const urgent=['pending','triggered'].includes(state)
+ const delay=state==='arming'||state==='pending'
  const waiting=!!alarmPending||state==='disarming'
  const disarm=state!=='unavailable'&&canAlarm('disarm')&&!waiting
- const caption=waiting?'Waiting for Alarmo…':disarm?'Tap to disarm':'Waiting for alarm status…'
- return `<div class="wallAlarm81 ${urgent?'urgent81':''}">
+ const title=state==='arming'?'Exit delay':alarmNames[state]||'Alarm unavailable'
+ const caption=waiting?'Waiting for Alarmo…':disarm?(state==='arming'?'Tap to cancel arming':'Tap to disarm'):'Waiting for alarm status…'
+ const face=delay?'<span id=gateCountdown81 role=timer aria-live=off>–:––</span>':icon(wallSymbol81(state))
+ return `<div class="wallAlarm81 ${urgent?'urgent81':''} ${delay?'timed812':''}">
   <div class="wallStatus81"><div>SHOW HAUS <span class=gold>AV</span></div>
-   <h1 role=status>${esc(alarmNames[state]||'Alarm unavailable')}</h1></div>
-  <button class="lockFace81" aria-label="Disarm with Alarmo PIN" onclick="keypad('disarm')" ${disarm?'':'disabled'}>
-   ${icon(wallSymbol81(state))}
+   <h1 role=status>${esc(title)}</h1></div>
+  <button class="${delay?'clockFace812':'lockFace81'}" aria-label="${state==='arming'?'Cancel arming':'Disarm'} with Alarmo PIN" onclick="keypad('disarm')" ${disarm?'':'disabled'}>
+   ${face}
   </button>
   <div class="wallPrompt81"><b>${caption}</b>
    ${disarm?'<small>Alarmo PIN required</small>':''}
-   <small id=gateCountdown81></small></div>
+   ${state==='armed_home'?mood812():''}</div>
  </div>`
 }
 function syncWall81(){
  if(!document.body)return false
  const locked=wallRestricted81()
+ syncBrightness812()
  const dashboard=$('#dashboard81'),gate=$('#gate81')
  dashboard.hidden=dashboard.inert=locked
  gate.hidden=!locked
@@ -747,9 +769,6 @@ function syncWall81(){
 }
 
 function render(){
-  const mode=alarmState()
-  if(!screenOn()||mode==='unavailable')previousMode81=''
-  else if(mode==='disarmed'||mode.startsWith('armed_'))previousMode81=mode
   if(!connected){history=[];activity=[];bridgeVersion=0;entities={}}
   if(plugPrompt&&!validPrompt(plugPrompt)){plugPrompt=null;dialog.close()}
   for(const [id,job] of plugPending)if(!validPrompt(job))plugPending.delete(id);
@@ -807,8 +826,100 @@ async function tablet(){
  wall=!wall;dialog.close();go81('home');appearance();render()
  try{if(wall)await document.documentElement.requestFullscreen();else if(document.fullscreenElement)await document.exitFullscreen()}catch{if(wall)toast('Compact view active. Full screen requires browser permission.')}
 }
+// Bind this display separately from the studio's iPhone notification settings.
+// Exclude the device target and temporary brightness from portable backups.
+const kioskKey812='studio.wall.ipad.812'
+const target812=name=>typeof name==='string'&&/^mobile_app_[a-z0-9_]{1,100}$/.test(name)
+const percent812=n=>Number.isInteger(n)&&n>=2&&n<=100
+function readKiosk812(){
+ try{
+   const x=JSON.parse(localStorage.getItem(kioskKey812))
+   if(target812(x?.target)&&percent812(x.normal))
+     return {target:x.target,sensor:typeof x.sensor==='string'?x.sensor:'',normal:x.normal,restore:percent812(x.restore)?x.restore:null}
+ }catch{}
+ return {target:'',normal:70,sensor:'',restore:null}
+}
+let kiosk812=readKiosk812(),kioskSend812=null,kioskSent812=null
+function persistKiosk812(value){
+ try{localStorage.setItem(kioskKey812,JSON.stringify(value));return true}catch{return false}
+}
+function priorBrightness812(cfg){
+ const e=entities[cfg.sensor],reading=Number(e?.state)
+ if(e?.attributes?.unit_of_measurement==='%'&&Number.isFinite(reading)&&reading>0&&reading<=100)
+   return Math.max(2,Math.round(reading))
+ return cfg.normal
+}
+async function syncBrightness812(){
+ const cfg=kiosk812,mode=alarmState(),dim=armed812(mode)
+ if(!cfg.target||!wall||!screenOn()||!studio||!mapping.alarm||document.hidden||!ws||kioskSend812)return
+ if(!dim&&(mode!=='disarmed'||cfg.restore===null))return
+ const key=[cfg.target,mapping.alarm,mode].join('/')
+ const lastJob=kioskSent812
+ const match=lastJob?.key===key&&lastJob.socket===ws
+ if(match&&Date.now()<lastJob.retry)return
+ if(dim&&cfg.restore===null){
+   cfg.restore=priorBrightness812(cfg)
+   persistKiosk812(cfg)
+ }
+ const job={socket:ws,key,retry:Infinity,attempt:match?lastJob.attempt+1:1}
+ kioskSend812=job
+ try{
+   await request('kioskBrightness',{target:cfg.target,mode,expected_entity:mapping.alarm,normal:cfg.restore})
+   if(!dim&&cfg===kiosk812&&alarmState()==='disarmed'){
+     cfg.restore=null
+     persistKiosk812(cfg)
+   }
+ }catch{
+   if(job.attempt<3)job.retry=Date.now()+15000
+   if(ws===job.socket&&mode===alarmState()&&job.attempt===1)toast('Check iPad brightness settings')
+ }finally{
+   kioskSend812=null
+   kioskSent812=job
+   // If the alarm changed in flight, send the corresponding level now.
+   if(mode!==alarmState()||ws!==job.socket)syncBrightness812()
+ }
+}
+async function ipadSettings812(){
+ if(wallRestricted81())return
+ const cfg=kiosk812
+ modal('iPad brightness',`<form id=ipad812 class=fields>
+ <p>Wall mode dims this iPad to 10% in Home and Away. Enable Kiosk mode and Accept kiosk remote commands in the Home Assistant app.</p>
+ <label>Wall iPad<select id=target812 disabled><option>Finding devices…</option></select></label>
+ <label>Disarmed brightness (%)<input type=number min=2 max=100 step=1 required id=normal812 value="${cfg.normal}"></label>
+ <label>Restore previous level<select id=sensor812><option value="">Use disarmed brightness</option></select></label>
+ <small>Choose this iPad’s kiosk brightness sensor to restore its previous reading. The percentage above is used when the sensor is unavailable.</small>
+ <small role=status id=status812></small>
+ <button class=primary id=save812 disabled>Save on this display</button></form>`)
+ const form=$('#ipad812'),target=$('#target812'),sensor=$('#sensor812'),status=$('#status812')
+ const relevant=e=>e.entity_id.startsWith('sensor.')&&/brightness/i.test(e.entity_id+' '+(e.attributes?.friendly_name||''))&&e.attributes?.unit_of_measurement==='%'
+ const options=Object.values(entities).filter(relevant).map(e=>e.entity_id)
+ if(cfg.sensor&&!options.includes(cfg.sensor))options.push(cfg.sensor)
+ sensor.innerHTML+=options.sort().map(id=>`<option value="${esc(id)}">${esc(entities[id]?.attributes?.friendly_name||id)}</option>`).join('')
+ sensor.value=cfg.sensor
+ form.onsubmit=event=>{
+   event.preventDefault()
+   if(target.disabled||wallRestricted81()||form!==$('#ipad812'))return
+   const normal=Number($('#normal812').value)
+   if(!percent812(normal)||target.value&&!target812(target.value))return
+   const next={target:target.value,sensor:sensor.value,normal,restore:null}
+   if(!persistKiosk812(next)){status.textContent='Allow local storage to save this setting.';return}
+   kiosk812=next;kioskSent812=null
+   dialog.close();toast(next.target?'Saved · iPad dimming in wall mode':'iPad dimming off')
+ }
+ let ids=[]
+ try{ids=(await request('kioskTargets')).targets.filter(target812)}
+ catch{status.textContent='Unable to load iPads. Check Home Assistant and reopen this setting.'}
+ if(!dialog.open||form!==$('#ipad812')||wallRestricted81())return
+ if(!ids.length&&!status.textContent)status.textContent='No mobile notification actions found. Check the iPad’s Home Assistant registration.'
+ if(cfg.target&&!ids.includes(cfg.target))ids.push(cfg.target)
+ target.innerHTML='<option value="">Off</option>'+ids.map(id=>`<option value="${esc(id)}">notify.${esc(id)}</option>`).join('')
+ target.value=cfg.target
+ target.disabled=$('#save812').disabled=false
+}
+
 function customise(){
  modal('Display',`<div class="row">${['auto','light','dark'].map(t=>`<button class="${theme===t?'primary':''}" onclick="theme='${t}';appearance();customise()">${t}</button>`).join('')}</div>
+ <button onclick="ipadSettings812()">iPad brightness · ${kiosk812.target?'10% when armed':'Set up'}</button>
  <button onclick="tablet()">${wall?'Exit':'Enter'} wall mode</button><small>Overview tiles · saved on this device</small>
  ${layout.map((k,i)=>`<div class="row"><b>${cards[k]}</b><button class=push onclick="moveCard(${i},-1)">↑</button><button onclick="moveCard(${i},1)">↓</button><button onclick="toggleCard('${k}')">${hiddenCards.includes(k)?'Show':'Hide'}</button></div>`).join('')}`)
 }
@@ -824,11 +935,34 @@ function warning8(){
  const quiet=Object.keys(mapping).filter(k=>['entry','door','motion','alarm','tapo'].includes(k)||k.endsWith('Power')).filter(k=>!available(k)||!reportAt(k)||Date.now()-reportAt(k)>studio.prefs.quiet*60000)
  return [studio.high?'High demand · last valid sample':'',quiet.length?'Check reports · '+quiet.join(', ')+' · quiet sensors can be normal':'',zoneWarning()&&alarmState()==='disarmed'?zoneWarning():'',entity('release')?.state==='on'?'Update available':''].filter(Boolean).join(' / ')
 }
+// Alarmo's delay is a duration. Keep the original deadline across repeated
+// snapshots and use the new timestamp only when Alarmo shortens the delay.
+let phase812=null
+function countdown812(){
+ const state=alarmState(),e=entity('alarm')
+ if(!screenOn()||!e||!['arming','pending'].includes(state)){phase812=null;return null}
+ const start=Date.parse(e.last_changed)
+ const reported=Number(e.attributes?.delay)
+ const seconds=reported>0?reported:Number(state==='arming'?studio?.prefs.exit:studio?.prefs.entry)
+ if(!Number.isFinite(start)||!Number.isFinite(seconds)||seconds<=0)return null
+ const key=[mapping.alarm,state,start].join('|')
+ if(phase812?.key!==key)phase812={key,seconds,end:start+seconds*1000}
+ else if(seconds!==phase812.seconds){
+   const revised=Date.parse(e.last_updated)
+   const since=Number.isFinite(revised)&&revised>start?revised:start
+   phase812.end=seconds<phase812.seconds?Math.min(phase812.end,since+seconds*1000):start+seconds*1000
+   phase812.seconds=seconds
+ }
+ return Math.max(0,Math.min(Math.ceil(seconds),Math.ceil((phase812.end-Date.now()-clockDelta812)/1000)))
+}
 function count8(){
- const n=$(gateActive81?'#gateCountdown81':'#count8');if(!n)return
- const s=alarmState(),delay=s==='arming'?studio?.prefs.exit:s==='pending'?studio?.prefs.entry:0
- const left=Math.ceil(delay-(Date.now()-Date.parse(entity('alarm')?.last_changed))/1000)
- n.textContent=delay&&left>0?'Approx. '+(s==='arming'?'exit':'entry')+' · '+left+'s':''
+ const s=alarmState(),left=countdown812(),label=s==='arming'?'Exit':'Entry'
+ const time=left===null?'–:––':String(Math.floor(left/60)).padStart(2,'0')+':'+String(left%60).padStart(2,'0')
+ const show=(node,value)=>{if(node&&node.textContent!==value)node.textContent=value}
+ if(gateActive81){
+   show($('#gateCountdown81'),time)
+   show($('#pinCountdown812'),['arming','pending'].includes(s)?label+' · '+time:'')
+ }else show($('#count8'),left!==null?'Approx. '+label.toLowerCase()+' · '+left+'s':'')
 }
 function draw8(){
  if(document.body)document.body.classList.toggle('running8',sceneBusy)
@@ -870,9 +1004,9 @@ async function runScene(i){
 }
 function menu8(){
  if(!studio||!connected)return settings()
- modal('Studio Control · 8.1.1',`<input class=search81 placeholder="Find settings" aria-label="Find settings" oninput="filter81(this.value)"><div class=choices>${Object.entries({systems:'System sensors',alerts:'Tariff & alerts',scenes:'Edit scenes',names:'Names & icons'}).map(([k,n])=>`<button onclick="edit8('${k}')">${n}</button>`).join('')}<button onclick="mapDialog()">Map devices</button><button onclick="test81()">Test notification</button><button onclick="customise()">Display</button><button onclick="backups()">Backups</button><button onclick="journal()">Event log</button><button onclick="settings()">Sensor health</button></div>
+ modal('Studio Control · 8.1.2',`<input class=search81 placeholder="Find settings" aria-label="Find settings" oninput="filter81(this.value)"><div class=choices>${Object.entries({systems:'System sensors',alerts:'Tariff & alerts',scenes:'Edit scenes',names:'Names & icons'}).map(([k,n])=>`<button onclick="edit8('${k}')">${n}</button>`).join('')}<button onclick="mapDialog()">Map devices</button><button onclick="test81()">Test notification</button><button onclick="customise()">Display</button><button onclick="backups()">Backups</button><button onclick="journal()">Event log</button><button onclick="settings()">Sensor health</button></div>
  <p>${available('release')?entity('release').state==='on'?'Update available in Home Assistant':'No update reported':'Map the app update entity in System sensors.'}</p>
- <details><summary>Release notes · 8.1.1</summary>Wall mode now shows only the alarm while Away. Disarming restores the overview. Install future releases from Home Assistant Settings → Updates after backing up.</details><details><summary>8.0.0 · Previous version</summary>Scenes, alarms, monitoring, tariff estimates and portable settings.</details>`)
+ <details><summary>Release notes · 8.1.2</summary>Both arm modes lock the wall panel. Home keeps Mood lights. Full-screen delay timers and iPad brightness are available. Install future releases from Home Assistant Settings → Updates after backing up.</details><details><summary>8.0.0 · Previous version</summary>Scenes, alarms, monitoring, tariff estimates and portable settings.</details>`)
 }
 function journal(){
  modal('Event log',`<div class=scroll8>${[...studio.log.map(([t,v])=>[t*1000,v]),...studio.events.map(e=>[Date.parse(e.at),e.slot+' · '+e.state])].sort((a,b)=>b[0]-a[0]).map(([t,v])=>`<div class=report>${esc(v)}<small>${esc(new Date(t).toLocaleString('en-AU',{timeZone:'Australia/Brisbane'}))}</small></div>`).join('')||'No events'}</div>`)
@@ -930,7 +1064,7 @@ function export8(){
 }
 function init8(){
  if(!document.body)return
- stored();appearance();setInterval(()=>{loadGraph81();if(wakingUntil&&page81==='systems'){draw81();if(Date.now()>wakingUntil+30000)wakingUntil=0}},1500);matchMedia('(prefers-color-scheme: light)').addEventListener('change',appearance);setInterval(count8,1000)
+ stored();appearance();setInterval(()=>{loadGraph81();if(wakingUntil&&page81==='systems'){draw81();if(Date.now()>wakingUntil+30000)wakingUntil=0}},1500);matchMedia('(prefers-color-scheme: light)').addEventListener('change',appearance);setInterval(count8,250)
  let y=null
  document.addEventListener('touchstart',e=>{y=window.scrollY===0&&!dialog.open&&!sceneBusy?e.touches[0].clientY:null},{passive:true})
  document.addEventListener('touchend',e=>{if(y!==null&&e.changedTouches[0].clientY-y>105&&!pending.size&&!dialog.open){connect();toast('Refreshing…')}y=null},{passive:true})
