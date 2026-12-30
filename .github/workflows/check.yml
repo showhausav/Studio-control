@@ -1,0 +1,16 @@
+name: Studio Control checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: node tests/panel.cjs
+      - run: node tests/v8.cjs
+      - run: docker build -t studio-check ./studio_control
+      - run: docker run --rm --network none -v "$PWD:/source:ro" studio-check python /source/tests/dell.py
+      - run: docker run --rm --network none -v "$PWD:/source:ro" studio-check python /source/tests/v8.py

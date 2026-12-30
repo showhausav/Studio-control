@@ -1,0 +1,5 @@
+mappings.json
+.env*
+*.tar
+*.zip
+__pycache__/
